@@ -157,6 +157,19 @@ function describeChange(h) {
   }
 }
 
+// הקטנת תמונה בדפדפן לפני העלאה (השרת מוגבל ל-4MB לבקשה)
+async function shrinkImage(file, max = 1600) {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
+    return blob && blob.size < file.size ? blob : file;
+  } catch { return file; }
+}
+
 async function vehicleView(id) {
   $app.innerHTML = layout('search', '<div class="card">טוען…</div>'); bindNav();
   let v;
@@ -178,7 +191,7 @@ async function vehicleView(id) {
       <form id="if" class="row" style="margin-top:12px"><div style="flex:1;min-width:220px"><input name="description" placeholder="תיאור תקלה חדשה" required></div><button>הוספת תקלה</button></form>
       ${done.length ? `<h3 style="margin-top:18px">תקלות שטופלו (${done.length})</h3>${done.map(issueRow).join('')}` : ''}</div>
     <div class="card"><h3>תמונות (${v.photos.length})</h3>
-      <div class="photos">${v.photos.map(p => `<figure><img src="/uploads/${esc(p.filename)}" data-full="/uploads/${esc(p.filename)}" alt="">
+      <div class="photos">${v.photos.map(p => `<figure><img src="/api/photos/${p.id}/file" data-full="/api/photos/${p.id}/file" alt="">
         <figcaption>${esc(p.uploaded_by_name)} · ${fmtTs(p.uploaded_at)}</figcaption><button class="danger small" data-photo="${p.id}">✕</button></figure>`).join('')}</div>
       <form id="pf" class="row" style="margin-top:12px"><div><input type="file" name="photos" accept="image/*" multiple required></div><button>העלאה</button></form></div>
     <div class="card"><h3>היסטוריית שינויים</h3><div class="hist-wrap"><ul class="history">
@@ -199,7 +212,12 @@ async function vehicleView(id) {
   };
   document.getElementById('pf').onsubmit = async e => {
     e.preventDefault();
-    try { await api(`/api/vehicles/${id}/photos`, { method: 'POST', body: new FormData(e.target) }); reload(); } catch (err) { alert(err.message); }
+    const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'מעלה…';
+    try {
+      const fd = new FormData();
+      for (const f of e.target.photos.files) { const b = await shrinkImage(f); fd.append('photos', b, f.name.replace(/\.\w+$/, '') + (b.type === 'image/jpeg' ? '.jpg' : '')); }
+      await api(`/api/vehicles/${id}/photos`, { method: 'POST', body: fd }); reload();
+    } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'העלאה'; }
   };
   document.querySelectorAll('[data-issue]').forEach(b => b.onclick = async () => {
     try { await api('/api/issues/' + b.dataset.issue, { method: 'PATCH', body: { resolved: b.dataset.res === '1' } }); reload(); } catch (err) { alert(err.message); }

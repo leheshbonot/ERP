@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY . .
-ENV PORT=3000 DATA_DIR=/data
+ENV PORT=3000 DATA_DIR=/data  # בלי DATABASE_URL נשמר Postgres מוטמע ב-/data
 VOLUME /data
 EXPOSE 3000
 CMD ["node", "server.js"]

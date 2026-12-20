@@ -5,15 +5,17 @@
   "description": "ניהול מלאי רכבים - איתור, סטטוסים, תקלות ותיעוד שינויים לפי משתמש",
   "main": "server.js",
   "engines": {
-    "node": ">=22.13"
+    "node": "22.x"
   },
   "scripts": {
     "start": "node server.js",
     "test": "node test/smoke.js"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
-    "multer": "^1.4.5-lts.1"
+    "multer": "^1.4.5-lts.1",
+    "pg": "^8.23.1"
   }
 }

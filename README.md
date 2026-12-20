@@ -1,6 +1,6 @@
 # ניהול מלאי רכבים
 
-אפליקציית ווב בעברית (RTL) לניהול מלאי רכבים. Node 22.13+, Express, SQLite (מובנה ב-Node). אין שלב build.
+אפליקציית ווב בעברית (RTL) לניהול מלאי רכבים. Node 22+, Express, Postgres. אין שלב build.
 
 ## הפעלה
 ```bash
@@ -29,17 +29,22 @@ GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... BASE_URL=https://your.domain npm s
 - **דומיין גוגל:** עם `GOOGLE_ALLOWED_DOMAIN=company.co.il` כל משתמש מהדומיין נוצר אוטומטית כמשתמש רגיל בכניסה הראשונה (המנהל יכול להשבית או לשדרג).
 - סרטונים נשמרים כקישור (YouTube/Drive) ולא כקובץ.
 
-## פריסה
+## פריסה ל-Vercel
+1. ייבאו את הריפו ל-Vercel (Framework: Express, מזוהה אוטומטית).
+2. ב-Storage הוסיפו מסד **Neon Postgres** מה-Marketplace וחברו לפרויקט. המשתנים `DATABASE_URL`/`POSTGRES_URL` מוזרקים לבד.
+3. הגדירו משתני סביבה: `ADMIN_EMAIL`, `ADMIN_PASSWORD` (המנהל הראשון נוצר בבקשה הראשונה), ואופציונלית משתני Google.
+4. תמונות נשמרות במסד הנתונים (הדפדפן מקטין אותן ל-1600px לפני העלאה, בגלל מגבלת 4.5MB של Vercel).
+בלי `DATABASE_URL` מקומית נעשה שימוש ב-Postgres מוטמע (PGlite) בתיקיית `data/pgdata`.
+
+## פריסה עם Docker
 ```bash
 docker build -t vehicle-inventory .
 docker run -p 3000:3000 -v inventory-data:/data -e BASE_URL=https://your.domain vehicle-inventory
 ```
-נדרש דיסק קבוע (SQLite). מתאים ל-VPS, Fly.io (עם volume), Railway או Render עם disk. לא מתאים ל-Vercel.
-יש להציב מאחורי HTTPS (למשל Caddy או nginx), ו-`BASE_URL` צריך להתחיל ב-`https://`.
 
 ## תיעוד שינויים
 כל פעולה נשמרת ב-`audit_log` עם המשתמש, הזמן, והערך הישן והחדש: יצירה, שינוי כל שדה (כולל סטטוס), פתיחה/טיפול בתקלה, הוספה/הסרה של תמונה. מוצג בכרטיס הרכב. בנוסף לכל רכב נשמר "נוצר ע"י" ו"עודכן לאחרונה ע"י".
 
 ## משתני סביבה
 `PORT`, `BASE_URL`, `DATA_DIR` (ברירת מחדל `./data`: מסד הנתונים והתמונות), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
-**גיבוי:** מספיק להעתיק את תיקיית `DATA_DIR`.
+**גיבוי:** ב-Neon יש גיבויים מובנים; מקומית מספיק להעתיק את `DATA_DIR`.
