@@ -130,12 +130,25 @@ function vehicleForm(v = {}) {
 
 function newView() {
   $app.innerHTML = layout('new', `<div class="card"><h2>הוספת רכב</h2><div id="msg"></div>
-    <form id="f">${vehicleForm({ arrival_date: new Date().toISOString().slice(0, 10) })}<button style="margin-top:14px">שמירה</button></form></div>`);
+    <form id="f">${vehicleForm({ arrival_date: new Date().toISOString().slice(0, 10) })}
+      <label style="margin-top:14px">תמונות (לא חובה, אפשר לבחור כמה)</label>
+      <input type="file" name="photos" accept="image/*" multiple>
+      <button style="margin-top:14px">שמירה</button></form></div>`);
   bindNav();
   document.getElementById('f').onsubmit = async e => {
     e.preventDefault();
-    try { const r = await api('/api/vehicles', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); location.hash = '#/vehicle/' + r.id; }
-    catch (err) { showErr(document.getElementById('msg'), err); }
+    const form = e.target, btn = form.querySelector('button:last-of-type');
+    const files = [...form.photos.files];
+    const body = Object.fromEntries([...new FormData(form)].filter(([k]) => k !== 'photos'));
+    btn.disabled = true; btn.textContent = 'שומר…';
+    let r;
+    try { r = await api('/api/vehicles', { method: 'POST', body }); }
+    catch (err) { showErr(document.getElementById('msg'), err); btn.disabled = false; btn.textContent = 'שמירה'; return; }
+    if (files.length) {
+      try { await uploadPhotos(r.id, files); }
+      catch (err) { alert('הרכב נשמר, אך העלאת התמונות נכשלה: ' + err.message + '\nאפשר להעלות אותן שוב בכרטיס הרכב.'); }
+    }
+    location.hash = '#/vehicle/' + r.id;
   };
 }
 
@@ -168,6 +181,12 @@ async function shrinkImage(file, max = 1600) {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
     return blob && blob.size < file.size ? blob : file;
   } catch { return file; }
+}
+
+async function uploadPhotos(id, files) {
+  const fd = new FormData();
+  for (const f of files) { const b = await shrinkImage(f); fd.append('photos', b, f.name.replace(/\.\w+$/, '') + (b.type === 'image/jpeg' ? '.jpg' : '')); }
+  return api(`/api/vehicles/${id}/photos`, { method: 'POST', body: fd });
 }
 
 async function vehicleView(id) {
@@ -214,9 +233,7 @@ async function vehicleView(id) {
     e.preventDefault();
     const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'מעלה…';
     try {
-      const fd = new FormData();
-      for (const f of e.target.photos.files) { const b = await shrinkImage(f); fd.append('photos', b, f.name.replace(/\.\w+$/, '') + (b.type === 'image/jpeg' ? '.jpg' : '')); }
-      await api(`/api/vehicles/${id}/photos`, { method: 'POST', body: fd }); reload();
+      await uploadPhotos(id, e.target.photos.files); reload();
     } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'העלאה'; }
   };
   document.querySelectorAll('[data-issue]').forEach(b => b.onclick = async () => {
