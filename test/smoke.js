@@ -62,7 +62,7 @@ async function client(email, password) {
     assert.strictEqual(v.updated_by_name, 'משתמש 2'); // u2 הוסיף תמונה אחרון
     const h = v.history.map(x => `${x.user_name}:${x.action}`);
     console.log(h.reverse());
-    assert.deepStrictEqual(h, ['משתמש 1:create', 'משתמש 2:status', 'משתמש 2:issue_add', 'משתמש 1:issue_resolve', 'משתמש 2:photo_add']);
+    assert.deepStrictEqual(h, ['משתמש 1:create', 'משתמש 2:status', 'משתמש 2:update', 'משתמש 2:issue_add', 'משתמש 1:issue_resolve', 'משתמש 2:photo_add']);
     const st = v.history.find(x => x.action === 'status');
     assert.strictEqual(st.old_value, 'unloaded'); assert.strictEqual(st.new_value, 'sold');
 
@@ -78,6 +78,36 @@ async function client(email, password) {
     const nu = await admin('POST', '/api/users', { email: 'new@example.com', name: 'חדש' });
     assert.strictEqual(nu.status, 201);
     await admin('PATCH', `/api/users/${nu.body.id}`, { active: false });
+    // --- תוספות: מיקום/מכירה, ארכיון, סיכום, ייצוא וייבוא ---
+    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'NEW111', model_code: 'GC-6', status: 'in_transit', location: 'חצר' })).status, 201);
+    const sold = (await u1('GET', `/api/vehicles/${id}`)).body;
+    assert.ok(sold.sold_date, 'תאריך מכירה אוטומטי');
+    await u2('PATCH', `/api/vehicles/${id}`, { sale_price: '45000', customer_name: 'דני', color: 'לבן' });
+    assert.strictEqual((await u1('GET', '/api/vehicles?location=חצר')).body.length, 1);
+    assert.strictEqual((await u1('POST', `/api/vehicles/${id}/archive`, { archived: true })).status, 403, 'ארכיון למנהל בלבד');
+    assert.strictEqual((await admin('POST', `/api/vehicles/${id}/archive`, { archived: true })).status, 200);
+    assert.strictEqual((await u1('GET', '/api/vehicles')).body.length, 1);
+    assert.strictEqual((await u1('GET', '/api/vehicles?archived=1')).body.length, 1);
+    const sum = (await u1('GET', '/api/summary')).body;
+    assert.strictEqual(sum.byStatus.find(x => x.status === 'in_transit').n, 1);
+
+    const ex = await fetch(base + '/api/export.xlsx', { headers: { cookie: (await (async () => { const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'user1@example.com', password: pw('user1@example.com') }) }); return r.headers.get('set-cookie').split(';')[0]; })()) } });
+    assert.strictEqual(ex.status, 200); assert.ok((await ex.arrayBuffer()).byteLength > 1000);
+
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('x');
+    ws.addRow(['מספר שלדה', 'קוד דגם', 'סטטוס', 'תאריך הגעה']);
+    ws.addRow(['IMP0001', 'GC-4', 'בהרכבה', new Date('2026-11-05')]);
+    ws.addRow(['NEW111', 'GC-4', '', '']);          // קיים כבר
+    ws.addRow(['IMP0002', 'GC-4', 'לא קיים', '']);  // סטטוס שגוי
+    const buf = await wb.xlsx.writeBuffer();
+    const mk = () => { const f = new FormData(); f.append('file', new Blob([buf]), 'a.xlsx'); return f; };
+    const dryR = (await u1('POST', '/api/import?dry=1', mk())).body;
+    assert.deepStrictEqual([dryR.added, dryR.skipped.length], [1, 2]);
+    assert.strictEqual((await u1('GET', '/api/vehicles?vin=IMP')).body.length, 0, 'בדיקה לא שומרת');
+    await u1('POST', '/api/import', mk());
+    const imp = (await u1('GET', '/api/vehicles?vin=IMP')).body;
+    assert.strictEqual(imp.length, 1); assert.strictEqual(imp[0].status, 'assembling'); assert.strictEqual(imp[0].arrival_date, '2026-11-05');
     console.log('כל הבדיקות עברו ✔');
   } catch (e) { console.error('נכשל:', e); process.exitCode = 1; }
   finally { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); }

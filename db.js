@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_vehicle ON audit_log(vehicle_id);
 `);
 
+// ---- מיגרציות (עמודות שנוספו אחרי הגרסה הראשונה) ----
+const vcols = db.prepare('PRAGMA table_info(vehicles)').all().map(c => c.name);
+for (const [name, ddl] of [
+  ['location', 'TEXT'], ['color', 'TEXT'], ['sale_price', 'REAL'], ['customer_name', 'TEXT'],
+  ['sold_date', 'TEXT'], ['archived', 'INTEGER NOT NULL DEFAULT 0'],
+]) if (!vcols.includes(name)) db.exec(`ALTER TABLE vehicles ADD COLUMN ${name} ${ddl}`);
+
 // ---- סיסמאות ----
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16);

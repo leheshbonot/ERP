@@ -9,10 +9,14 @@ const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const GOOGLE_ID = process.env.GOOGLE_CLIENT_ID;
 const GOOGLE_SECRET = process.env.GOOGLE_CLIENT_SECRET;
+const GOOGLE_DOMAIN = (process.env.GOOGLE_ALLOWED_DOMAIN || '').toLowerCase().replace(/^@/, '');
 const SESSION_DAYS = 14;
+const ExcelJS = require('exceljs');
 const SECURE_COOKIE = BASE_URL.startsWith('https://');
 
 const STATUSES = {
+  in_transit: 'בדרך',
+  in_container: 'במכולה',
   unloaded: 'נפרק ממכולה',
   assembling: 'בהרכבה',
   assembled_faulty: 'מורכב תקול',
@@ -144,7 +148,12 @@ app.get('/auth/google/callback', wrap(async (req, res) => {
   // ה-id_token התקבל ישירות מגוגל בחיבור TLS מול ה-token endpoint, ולכן מותר לקרוא אותו ללא אימות חתימה.
   const claims = JSON.parse(Buffer.from(tok.id_token.split('.')[1], 'base64url').toString());
   if (claims.aud !== GOOGLE_ID || !claims.email_verified) return back('חשבון הגוגל לא אומת');
-  const u = db.prepare('SELECT * FROM users WHERE email = ?').get(claims.email);
+  let u = db.prepare('SELECT * FROM users WHERE email = ?').get(claims.email);
+  // אם הוגדר דומיין מורשה, משתמש חדש מהדומיין נוצר אוטומטית כמשתמש רגיל (בלי סיסמה)
+  if (!u && GOOGLE_DOMAIN && claims.hd === GOOGLE_DOMAIN && claims.email.toLowerCase().endsWith('@' + GOOGLE_DOMAIN)) {
+    const r = db.prepare('INSERT INTO users (email, name, role) VALUES (?,?,?)').run(claims.email, claims.name || claims.email, 'user');
+    u = db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid);
+  }
   if (!u || !u.active) return back(`החשבון ${claims.email} לא מורשה. בקשו ממנהל המערכת להוסיף אותו`);
   createSession(res, u.id);
   res.redirect('/');
@@ -169,18 +178,21 @@ const VEHICLE_SELECT = `
   JOIN users cu ON cu.id = v.created_by
   JOIN users uu ON uu.id = v.updated_by`;
 
-app.get('/api/vehicles', requireAuth, (req, res) => {
+function queryVehicles(req, limit = 500) {
   const where = [], args = [];
-  const { model, vin, from, to, status } = req.query;
+  const { model, vin, from, to, status, location, archived } = req.query;
+  where.push('v.archived = ?'); args.push(archived === '1' ? 1 : 0);
+  if (location) { where.push('v.location LIKE ?'); args.push(`%${location}%`); }
   if (model) { where.push('v.model_code LIKE ?'); args.push(`%${model}%`); }
   if (vin) { where.push('v.vin LIKE ?'); args.push(`%${vin}%`); }
   if (from) { where.push('v.arrival_date >= ?'); args.push(from); }
   if (to) { where.push('v.arrival_date <= ?'); args.push(to); }
   if (status && STATUSES[status]) { where.push('v.status = ?'); args.push(status); }
   const sql = `${VEHICLE_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY v.arrival_date DESC, v.id DESC LIMIT 500`;
-  res.json(db.prepare(sql).all(...args));
-});
+    ORDER BY v.arrival_date DESC, v.id DESC LIMIT ${limit}`;
+  return db.prepare(sql).all(...args);
+}
+app.get('/api/vehicles', requireAuth, (req, res) => res.json(queryVehicles(req)));
 
 app.get('/api/models', requireAuth, (req, res) =>
   res.json(db.prepare('SELECT DISTINCT model_code FROM vehicles ORDER BY model_code').all().map(r => r.model_code)));
@@ -209,6 +221,19 @@ function validateVehicle(b, partial = false) {
       out[k] = v;
     }
   }
+  for (const k of ['location', 'color', 'customer_name']) {
+    if (b[k] !== undefined) { out[k] = (clean(b[k]) || '').slice(0, 100) || null; }
+  }
+  if (b.sold_date !== undefined) {
+    const v = clean(b.sold_date) || null;
+    if (v && !isDate(v)) throw new Error('תאריך מכירה לא תקין');
+    out.sold_date = v;
+  }
+  if (b.sale_price !== undefined) {
+    const raw = clean(b.sale_price);
+    if (raw === '' || raw === null) out.sale_price = null;
+    else { const n = Number(raw); if (!isFinite(n) || n < 0) throw new Error('מחיר לא תקין'); out.sale_price = n; }
+  }
   if (b.video_url !== undefined) {
     const v = clean(b.video_url) || null;
     if (v && !/^https?:\/\/\S+$/i.test(v)) throw new Error('קישור הסרטון חייב להתחיל ב-http:// או https://');
@@ -217,13 +242,18 @@ function validateVehicle(b, partial = false) {
   return out;
 }
 
+function insertVehicle(d, userId) {
+  return db.prepare(`INSERT INTO vehicles (vin, model_code, description, status, arrival_date, assembly_date, video_url,
+    location, color, customer_name, sale_price, sold_date, created_by, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(d.vin, d.model_code, d.description || '', d.status || 'unloaded', d.arrival_date || null, d.assembly_date || null,
+      d.video_url || null, d.location || null, d.color || null, d.customer_name || null, d.sale_price ?? null,
+      d.sold_date || null, userId, userId);
+}
 app.post('/api/vehicles', requireAuth, (req, res) => {
   let d;
   try { d = validateVehicle(req.body); } catch (e) { return fail(res, 400, e.message); }
   if (db.prepare('SELECT 1 FROM vehicles WHERE vin = ?').get(d.vin)) return fail(res, 409, 'מספר שלדה זה כבר קיים במערכת');
-  const r = db.prepare(`INSERT INTO vehicles (vin, model_code, description, status, arrival_date, assembly_date, video_url, created_by, updated_by)
-    VALUES (?,?,?,?,?,?,?,?,?)`).run(d.vin, d.model_code, d.description || '', d.status || 'unloaded',
-    d.arrival_date || null, d.assembly_date || null, d.video_url || null, req.user.id, req.user.id);
+  const r = insertVehicle(d, req.user.id);
   audit(r.lastInsertRowid, req.user.id, 'create', null, null, d.vin);
   res.status(201).json({ id: Number(r.lastInsertRowid) });
 });
@@ -248,6 +278,7 @@ app.patch('/api/vehicles/:id', requireAuth, (req, res) => {
   try { d = validateVehicle(req.body, true); } catch (e) { return fail(res, 400, e.message); }
   if (d.vin && d.vin !== v.vin.toUpperCase() && db.prepare('SELECT 1 FROM vehicles WHERE vin = ? AND id != ?').get(d.vin, v.id))
     return fail(res, 409, 'מספר שלדה זה כבר קיים במערכת');
+  if (d.status === 'sold' && !v.sold_date && d.sold_date === undefined) d.sold_date = new Date().toISOString().slice(0, 10);
   const changed = Object.keys(d).filter(k => (d[k] ?? null) !== (v[k] ?? null));
   if (!changed.length) return res.json({ changed: 0 });
   db.exec('BEGIN');
@@ -260,6 +291,113 @@ app.patch('/api/vehicles/:id', requireAuth, (req, res) => {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   res.json({ changed: changed.length });
+});
+
+// ארכיון (מנהל בלבד): הרכב נשאר במערכת עם כל ההיסטוריה, אך מוסתר מהחיפוש
+app.post('/api/vehicles/:id/archive', requireAuth, requireAdmin, (req, res) => {
+  const v = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(req.params.id);
+  if (!v) return fail(res, 404, 'רכב לא נמצא');
+  const a = req.body.archived ? 1 : 0;
+  if (a === v.archived) return res.json({ changed: 0 });
+  db.prepare('UPDATE vehicles SET archived = ? WHERE id = ?').run(a, v.id);
+  audit(v.id, req.user.id, a ? 'archive' : 'unarchive');
+  touch(v.id, req.user.id);
+  res.json({ changed: 1 });
+});
+
+// סיכום ודוחות
+app.get('/api/summary', requireAuth, (req, res) => {
+  const byStatus = db.prepare('SELECT status, COUNT(*) AS n FROM vehicles WHERE archived = 0 GROUP BY status').all();
+  const byModel = db.prepare(`SELECT model_code, COUNT(*) AS total,
+    SUM(status IN ('in_store')) AS in_store, SUM(status = 'sold') AS sold FROM vehicles WHERE archived = 0
+    GROUP BY model_code ORDER BY total DESC LIMIT 50`).all();
+  const sales = db.prepare(`SELECT substr(sold_date,1,7) AS month, COUNT(*) AS n, COALESCE(SUM(sale_price),0) AS total
+    FROM vehicles WHERE status = 'sold' AND sold_date IS NOT NULL AND archived = 0 GROUP BY month ORDER BY month DESC LIMIT 24`).all();
+  const openIssues = db.prepare(`SELECT COUNT(*) AS issues, COUNT(DISTINCT vehicle_id) AS vehicles FROM issues i
+    JOIN vehicles v ON v.id = i.vehicle_id WHERE i.resolved = 0 AND v.archived = 0`).get();
+  res.json({ byStatus, byModel, sales, openIssues });
+});
+
+// ייצוא לאקסל (לפי אותם מסננים של החיפוש)
+const COLS = [
+  ['vin', 'מספר שלדה'], ['model_code', 'קוד דגם'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'],
+  ['assembly_date', 'תאריך הרכבה'], ['location', 'מיקום'], ['color', 'צבע'], ['description', 'הערות'],
+  ['video_url', 'קישור לסרטון'], ['customer_name', 'לקוח'], ['sale_price', 'מחיר מכירה'], ['sold_date', 'תאריך מכירה'],
+];
+app.get('/api/export.xlsx', requireAuth, wrap(async (req, res) => {
+  const rows = queryVehicles(req, 100000);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('רכבים', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
+  ws.columns = [...COLS.map(([k, h]) => ({ header: h, key: k, width: k === 'description' ? 40 : 18 })),
+    { header: 'תקלות פתוחות', key: 'open_issues', width: 14 }, { header: 'עודכן ע"י', key: 'updated_by_name', width: 16 }];
+  ws.getRow(1).font = { bold: true };
+  for (const r of rows) ws.addRow({ ...r, status: STATUSES[r.status] || r.status });
+  res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition': 'attachment; filename="vehicles.xlsx"' });
+  res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+}));
+
+app.get('/api/import-template.xlsx', requireAuth, wrap(async (req, res) => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('רכבים', { views: [{ rightToLeft: true }] });
+  const cols = COLS.filter(([k]) => !['customer_name', 'sale_price', 'sold_date'].includes(k));
+  ws.columns = cols.map(([k, h]) => ({ header: h, key: k, width: 18 }));
+  ws.getRow(1).font = { bold: true };
+  ws.addRow({ vin: 'LZSABC123456789', model_code: 'GC-4', status: 'בדרך', arrival_date: '2026-12-31', location: 'מחסן א', color: 'לבן', description: 'דוגמה - למחוק שורה זו' });
+  res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition': 'attachment; filename="import-template.xlsx"' });
+  res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+}));
+
+// ייבוא מאקסל. dry=1 בודק בלי לשמור
+const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+const cellText = c => {
+  if (c == null) return '';
+  if (c instanceof Date) return c.toISOString().slice(0, 10);
+  if (typeof c === 'object') return String(c.text ?? c.result ?? (c.richText || []).map(t => t.text).join('') ?? '').trim();
+  return String(c).trim();
+};
+app.post('/api/import', requireAuth, (req, res) => {
+  importUpload.single('file')(req, res, async err => {
+    try {
+      if (err) return fail(res, 400, err.code === 'LIMIT_FILE_SIZE' ? 'קובץ גדול מ-5MB' : err.message);
+      if (!req.file) return fail(res, 400, 'לא נבחר קובץ');
+      const wb = new ExcelJS.Workbook();
+      try { await wb.xlsx.load(req.file.buffer); } catch { return fail(res, 400, 'הקובץ אינו קובץ xlsx תקין'); }
+      const ws = wb.worksheets[0];
+      if (!ws) return fail(res, 400, 'הקובץ ריק');
+      const byLabel = Object.fromEntries(COLS.map(([k, h]) => [h, k]));
+      const byStatusLabel = Object.fromEntries(Object.entries(STATUSES).map(([k, v]) => [v, k]));
+      const colKey = {};
+      ws.getRow(1).eachCell((c, n) => { const t = cellText(c.value); const k = byLabel[t] || (COLS.some(([kk]) => kk === t) ? t : null); if (k) colKey[n] = k; });
+      if (!Object.values(colKey).includes('vin') || !Object.values(colKey).includes('model_code'))
+        return fail(res, 400, 'בשורה הראשונה חייבות להיות עמודות "מספר שלדה" ו"קוד דגם". אפשר להוריד תבנית');
+      const dry = req.query.dry === '1';
+      let added = 0; const skipped = []; const seen = new Set();
+      db.exec('BEGIN');
+      try {
+        ws.eachRow((row, rn) => {
+          if (rn === 1) return;
+          const raw = {};
+          for (const [n, k] of Object.entries(colKey)) raw[k] = cellText(row.getCell(Number(n)).value);
+          if (!Object.values(raw).some(Boolean)) return;
+          if (raw.status) raw.status = byStatusLabel[raw.status] || raw.status;
+          if (!raw.status) delete raw.status;
+          for (const k of Object.keys(raw)) if (raw[k] === '') delete raw[k];
+          try {
+            const d = validateVehicle(raw);
+            if (seen.has(d.vin) || db.prepare('SELECT 1 FROM vehicles WHERE vin = ?').get(d.vin)) throw new Error('מספר שלדה כבר קיים');
+            seen.add(d.vin);
+            const r = insertVehicle(d, req.user.id);
+            audit(r.lastInsertRowid, req.user.id, 'create', 'import', null, d.vin);
+            added++;
+          } catch (e) { skipped.push({ row: rn, reason: e.message }); }
+        });
+        db.exec(dry ? 'ROLLBACK' : 'COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+      res.json({ dry, added, skipped });
+    } catch (e) { console.error(e); fail(res, 500, 'שגיאת שרת'); }
+  });
 });
 
 // תקלות

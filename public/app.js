@@ -9,7 +9,7 @@ const fmtTs = t => { // SQLite שומר UTC
   return d.toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
 };
 const statusBadge = s => `<span class="badge s-${esc(s)}">${esc(config.statuses[s] || s)}</span>`;
-const FIELD = { vin: 'מספר שלדה', model_code: 'קוד דגם', description: 'תיאור/הערות', status: 'סטטוס', arrival_date: 'תאריך הגעה', assembly_date: 'תאריך הרכבה', video_url: 'קישור לסרטון' };
+const FIELD = { location: 'מיקום', color: 'צבע', customer_name: 'לקוח', sale_price: 'מחיר מכירה', sold_date: 'תאריך מכירה', vin: 'מספר שלדה', model_code: 'קוד דגם', description: 'תיאור/הערות', status: 'סטטוס', arrival_date: 'תאריך הגעה', assembly_date: 'תאריך הרכבה', video_url: 'קישור לסרטון' };
 
 async function api(url, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };
@@ -28,6 +28,8 @@ function layout(active, inner) {
     <nav>
       <a data-go="#/search" class="${active === 'search' ? 'active' : ''}">איתור רכב</a>
       <a data-go="#/new" class="${active === 'new' ? 'active' : ''}">הוספת רכב</a>
+      <a data-go="#/summary" class="${active === 'summary' ? 'active' : ''}">סיכום</a>
+      <a data-go="#/import" class="${active === 'import' ? 'active' : ''}">ייבוא מאקסל</a>
       ${me.role === 'admin' ? `<a data-go="#/users" class="${active === 'users' ? 'active' : ''}">משתמשים</a>` : ''}
     </nav>
     <div class="who">${esc(me.name)} <button class="sec small" id="logout">יציאה</button></div>
@@ -79,7 +81,10 @@ async function searchView() {
       <div class="tabs">${Object.entries(modes).map(([k, v]) => `<button type="button" data-mode="${k}" class="${s.mode === k ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="sf" class="row">${fields[s.mode]}
         <div><label>סטטוס</label><select name="status">${statusOpts}</select></div>
-        <button>חיפוש</button><button type="button" class="sec" id="all">הצג הכל</button></form></div>
+        <div><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
+        <label style="display:flex;gap:6px;align-items:center;margin:0 0 10px"><input type="checkbox" name="archived" value="1" style="width:auto" ${s.q.archived ? 'checked' : ''}> ארכיון</label>
+        <button>חיפוש</button><button type="button" class="sec" id="all">הצג הכל</button>
+        <a class="btn sec" id="exp" style="background:#e8edf3;color:#1c2733">ייצוא לאקסל</a></form></div>
     <div class="card" id="results">טוען…</div>`);
   bindNav();
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { searchState = { mode: b.dataset.mode, q: {} }; searchView(); });
@@ -87,13 +92,14 @@ async function searchView() {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(searchState.q)) if (v) params.set(k, v);
     const box = document.getElementById('results');
+    document.getElementById('exp').href = '/api/export.xlsx?' + params;
     try {
       const rows = await api('/api/vehicles?' + params);
       box.innerHTML = rows.length ? `<div class="muted" style="margin-bottom:8px">נמצאו ${rows.length} רכבים</div>
-        <table><thead><tr><th>מספר שלדה</th><th>דגם</th><th>סטטוס</th><th>תאריך הגעה</th><th>עודכן</th></tr></thead><tbody>
+        <table><thead><tr><th>מספר שלדה</th><th>דגם</th><th>סטטוס</th><th>תאריך הגעה</th><th>מיקום</th><th>עודכן</th></tr></thead><tbody>
         ${rows.map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td>
           <td>${statusBadge(v.status)} ${v.open_issues ? `<div class="warn">⚠ ${v.open_issues} תקלות פתוחות</div>` : ''}</td>
-          <td>${fmtDate(v.arrival_date)}</td><td class="muted">${esc(v.updated_by_name)}<br>${fmtTs(v.updated_at)}</td></tr>`).join('')}
+          <td>${fmtDate(v.arrival_date)}</td><td>${esc(v.location || '—')}</td><td class="muted">${esc(v.updated_by_name)}<br>${fmtTs(v.updated_at)}</td></tr>`).join('')}
         </tbody></table>` : '<div class="muted">לא נמצאו רכבים</div>';
       box.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => (location.hash = '#/vehicle/' + tr.dataset.id));
     } catch (e) { showErr(box, e); }
@@ -114,6 +120,11 @@ function vehicleForm(v = {}) {
     <div><label>תאריך הגעה</label><input type="date" name="arrival_date" value="${esc(v.arrival_date)}"></div>
     <div><label>תאריך הרכבה</label><input type="date" name="assembly_date" value="${esc(v.assembly_date)}"></div>
     <div><label>קישור לסרטון</label><input type="url" name="video_url" dir="ltr" placeholder="https://" value="${esc(v.video_url)}"></div>
+    <div><label>מיקום (חצר/חנות/מחסן)</label><input name="location" value="${esc(v.location)}"></div>
+    <div><label>צבע</label><input name="color" value="${esc(v.color)}"></div>
+    <div><label>לקוח (במכירה)</label><input name="customer_name" value="${esc(v.customer_name)}"></div>
+    <div><label>מחיר מכירה</label><input type="number" min="0" step="any" name="sale_price" value="${esc(v.sale_price)}"></div>
+    <div><label>תאריך מכירה</label><input type="date" name="sold_date" value="${esc(v.sold_date)}"></div>
   </div><label style="margin-top:14px">תיאור / הערות</label><textarea name="description">${esc(v.description)}</textarea>`;
 }
 
@@ -130,9 +141,11 @@ function newView() {
 
 // ---------- כרטיס רכב ----------
 function describeChange(h) {
-  const val = (f, x) => f === 'status' ? (config.statuses[x] || x) : f.endsWith('_date') ? fmtDate(x) : (x || '—');
+  const val = (f, x) => f === 'status' ? (config.statuses[x] || x) : f.endsWith('_date') ? fmtDate(x) : (x ?? '—') === '' ? '—' : (x ?? '—');
   switch (h.action) {
-    case 'create': return `יצר/ה את הרכב`;
+    case 'create': return h.field === 'import' ? 'ייבא/ה את הרכב מאקסל' : 'יצר/ה את הרכב';
+    case 'archive': return 'העביר/ה את הרכב לארכיון';
+    case 'unarchive': return 'שחזר/ה את הרכב מהארכיון';
     case 'status': return `שינה/תה סטטוס: <b>${esc(val('status', h.old_value))}</b> ← <b>${esc(val('status', h.new_value))}</b>`;
     case 'update': return `עדכן/ה ${esc(FIELD[h.field] || h.field)}: <b>${esc(val(h.field, h.old_value))}</b> ← <b>${esc(val(h.field, h.new_value))}</b>`;
     case 'issue_add': return `פתח/ה תקלה: ${esc(h.new_value)}`;
@@ -157,6 +170,8 @@ async function vehicleView(id) {
     <div class="card"><div class="row" style="justify-content:space-between;align-items:center">
       <h2 style="margin:0" dir="ltr">${esc(v.vin)}</h2>${statusBadge(v.status)}</div>
       <div class="muted" style="margin-top:6px">נוצר ע"י <b>${esc(v.created_by_name)}</b> · ${fmtTs(v.created_at)} &nbsp;|&nbsp; עודכן לאחרונה ע"י <b>${esc(v.updated_by_name)}</b> · ${fmtTs(v.updated_at)}</div>
+      ${v.archived ? '<p class="warn">הרכב בארכיון</p>' : ''}
+      ${me.role === 'admin' ? `<button class="sec small" id="arch">${v.archived ? 'שחזור מהארכיון' : 'העברה לארכיון'}</button>` : ''}
       ${v.video_url ? `<p><a href="${esc(v.video_url)}" target="_blank" rel="noopener noreferrer">▶ צפייה בסרטון</a></p>` : ''}</div>
     <div class="card"><h3>פרטי רכב</h3><div id="msg"></div><form id="f">${vehicleForm(v)}<button style="margin-top:14px">שמירת שינויים</button></form></div>
     <div class="card"><h3>תקלות לטיפול (${open.length})</h3>${open.map(issueRow).join('') || '<div class="muted">אין תקלות פתוחות</div>'}
@@ -176,6 +191,8 @@ async function vehicleView(id) {
     try { await api('/api/vehicles/' + id, { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); reload(); }
     catch (err) { showErr(document.getElementById('msg'), err); window.scrollTo(0, 0); }
   };
+  const ab = document.getElementById('arch');
+  if (ab) ab.onclick = async () => { try { await api(`/api/vehicles/${id}/archive`, { method: 'POST', body: { archived: !v.archived } }); reload(); } catch (err) { alert(err.message); } };
   document.getElementById('if').onsubmit = async e => {
     e.preventDefault();
     try { await api(`/api/vehicles/${id}/issues`, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); reload(); } catch (err) { alert(err.message); }
@@ -194,6 +211,45 @@ async function vehicleView(id) {
   const dlg = document.getElementById('dlg');
   document.querySelectorAll('[data-full]').forEach(img => img.onclick = () => { document.getElementById('big').src = img.dataset.full; dlg.showModal(); });
   dlg.onclick = () => dlg.close();
+}
+
+// ---------- סיכום ----------
+async function summaryView() {
+  $app.innerHTML = layout('summary', '<div class="card">טוען…</div>'); bindNav();
+  const d = await api('/api/summary');
+  const counts = Object.fromEntries(d.byStatus.map(r => [r.status, r.n]));
+  const total = d.byStatus.reduce((a, r) => a + r.n, 0);
+  const money = n => Number(n).toLocaleString('he-IL', { maximumFractionDigits: 0 });
+  $app.querySelector('main').innerHTML = `
+    <div class="card"><h2>סיכום מלאי (${total} רכבים)</h2><div class="grid">
+      ${Object.entries(config.statuses).map(([k, t]) => `<a href="#/search" data-st="${k}" class="card" style="margin:0;text-align:center;text-decoration:none;color:inherit;cursor:pointer">
+        <div style="font-size:30px;font-weight:700">${counts[k] || 0}</div>${statusBadge(k)}</a>`).join('')}</div></div>
+    <div class="card"><h3>תקלות פתוחות</h3><b>${d.openIssues.issues}</b> תקלות ב-<b>${d.openIssues.vehicles}</b> רכבים</div>
+    <div class="card"><h3>מכירות לפי חודש</h3>${d.sales.length ? `<table><thead><tr><th>חודש</th><th>רכבים</th><th>סכום</th></tr></thead><tbody>
+      ${d.sales.map(r => `<tr><td>${esc(r.month)}</td><td>${r.n}</td><td>${money(r.total)} ₪</td></tr>`).join('')}</tbody></table>` : '<div class="muted">אין עדיין מכירות עם תאריך</div>'}</div>
+    <div class="card"><h3>לפי דגם</h3>${d.byModel.length ? `<table><thead><tr><th>דגם</th><th>סה"כ</th><th>בחנות</th><th>נמכרו</th></tr></thead><tbody>
+      ${d.byModel.map(r => `<tr><td>${esc(r.model_code)}</td><td>${r.total}</td><td>${r.in_store}</td><td>${r.sold}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">אין נתונים</div>'}</div>`;
+  document.querySelectorAll('[data-st]').forEach(a => a.onclick = () => { searchState = { mode: 'model', q: { status: a.dataset.st } }; });
+}
+
+// ---------- ייבוא ----------
+function importView() {
+  $app.innerHTML = layout('import', `<div class="card"><h2>ייבוא רכבים מאקסל</h2>
+    <p class="muted">קובץ xlsx עם כותרות בשורה הראשונה. חובה: "מספר שלדה" ו"קוד דגם". שלדות שכבר קיימות מדולגות. <a href="/api/import-template.xlsx">הורדת תבנית</a></p>
+    <div id="msg"></div><form id="f" class="row"><div><input type="file" name="file" accept=".xlsx" required></div>
+    <button data-dry="1" class="sec">בדיקה בלבד</button><button data-dry="0">ייבוא</button></form></div>`);
+  bindNav();
+  const f = document.getElementById('f'); let dry = '1';
+  f.querySelectorAll('button').forEach(b => b.onclick = () => (dry = b.dataset.dry));
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const box = document.getElementById('msg');
+    try {
+      const r = await api('/api/import?dry=' + dry, { method: 'POST', body: new FormData(f) });
+      box.innerHTML = `<div class="card" style="background:#f0f7ff"><b>${r.dry ? 'בדיקה (לא נשמר דבר)' : 'הייבוא הושלם'}:</b> ${r.added} רכבים ${r.dry ? 'ייובאו' : 'נוספו'}, ${r.skipped.length} שורות דולגו
+        ${r.skipped.length ? `<ul>${r.skipped.slice(0, 50).map(x => `<li>שורה ${x.row}: ${esc(x.reason)}</li>`).join('')}</ul>` : ''}</div>`;
+    } catch (err) { showErr(box, err); }
+  };
 }
 
 // ---------- משתמשים ----------
@@ -236,6 +292,8 @@ async function render() {
   if (route === 'new') return newView();
   if (route === 'vehicle' && arg) return vehicleView(arg);
   if (route === 'users') return usersView();
+  if (route === 'summary') return summaryView();
+  if (route === 'import') return importView();
   return searchView();
 }
 window.addEventListener('hashchange', render);
