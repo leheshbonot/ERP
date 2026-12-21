@@ -93,3 +93,7 @@ dialog { border:0; border-radius:10px; padding:0; max-width:94vw; } dialog img {
 #toast { position:fixed; bottom:20px; right:50%; transform:translateX(50%) translateY(20px); background:#1c2733; color:#fff; padding:9px 16px; border-radius:20px; font-size:13px; opacity:0; pointer-events:none; transition:all .2s; z-index:60; max-width:90vw; }
 #toast.show { opacity:1; transform:translateX(50%); }
 .pp .row { margin-bottom:8px; } .pp .photos { margin-top:0; }
+
+fieldset.plain { border:0; padding:0; margin:0; min-width:0; } fieldset.plain:disabled input, fieldset.plain:disabled select, fieldset.plain:disabled textarea { background:#f4f6f8; color:#445; }
+.presets { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+dialog.wide { width:min(520px,94vw); max-height:92vh; overflow:auto; padding:14px; } dialog.wide::backdrop { background:rgba(0,0,0,.45); }

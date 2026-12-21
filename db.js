@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS users (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (${NOW})
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT 'add,edit,issues,photos,export,import';
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_ci ON users (lower(email));
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,

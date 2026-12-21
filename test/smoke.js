@@ -130,6 +130,44 @@ async function client(email, password) {
     await u1('POST', '/api/import', mk());
     const imp = (await u1('GET', '/api/vehicles?vin=IMP')).body;
     assert.strictEqual(imp.length, 1); assert.strictEqual(imp[0].status, 'assembling'); assert.strictEqual(imp[0].arrival_date, '2026-11-05'); assert.strictEqual(imp[0].model_text, 'XY-77');
+    // --- הרשאות לפי משתמש ---
+    const me1 = (await u1('GET', '/api/me')).body;
+    assert.deepStrictEqual(me1.permissions, ['add', 'edit', 'issues', 'photos', 'export', 'import'], 'ברירת מחדל למשתמשים קיימים');
+    const mk2 = async (email, permissions) => { assert.strictEqual((await admin('POST', '/api/users', { email, name: email.split('@')[0], password: 'password123', permissions })).status, 201); return client(email, 'password123'); };
+    const viewer = await mk2('viewer@example.com', []);
+    assert.strictEqual((await viewer('GET', '/api/vehicles')).status, 200, 'צפייה מותרת');
+    assert.strictEqual((await viewer('GET', `/api/vehicles/${id}`)).status, 200);
+    for (const [m, url, body] of [['POST', '/api/vehicles', { vin: 'VIEW1234', model_code: 'ארגז' }], ['PATCH', `/api/vehicles/${id}`, { color: 'x' }],
+      ['POST', `/api/vehicles/${id}/issues`, { description: 'x' }], ['POST', `/api/vehicles/${id}/archive`, { archived: true }],
+      ['GET', '/api/export.xlsx'], ['POST', '/api/import', undefined]])
+      assert.strictEqual((await viewer(m, url, body)).status, 403, `צופה חסום: ${m} ${url}`);
+    const vf = new FormData(); vf.append('photos', new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), 'a.png');
+    assert.strictEqual((await viewer('POST', `/api/vehicles/${id}/photos`, vf)).status, 403);
+    assert.strictEqual((await viewer('GET', '/api/summary')).status, 200);
+    assert.strictEqual((await viewer('GET', '/api/users')).status, 403);
+
+    const adder = await mk2('adder@example.com', ['add']);
+    assert.strictEqual((await adder('POST', '/api/vehicles', { vin: 'ADDER1234', model_code: 'ארגז' })).status, 201, 'מוסיף רשאי להוסיף');
+    assert.strictEqual((await adder('PATCH', `/api/vehicles/${id}`, { color: 'x' })).status, 403, 'מוסיף לא עורך');
+    const addId = (await admin('GET', '/api/vehicles?vin=ADDER1234')).body[0].id;
+    // המנהל משנה הרשאות: נכנס לתוקף מיד, בלי התחברות מחדש
+    const adderUser = (await admin('GET', '/api/users')).body.find(u => u.email === 'adder@example.com');
+    assert.strictEqual((await admin('PATCH', `/api/users/${adderUser.id}`, { permissions: ['add', 'edit'] })).status, 200);
+    assert.strictEqual((await adder('PATCH', `/api/vehicles/${addId}`, { color: 'כחול' })).status, 200, 'הרשאה חדשה בתוקף מיד');
+    assert.strictEqual((await adder('POST', `/api/vehicles/${addId}/archive`, { archived: true })).status, 403, 'ארכוב דורש הרשאה');
+    assert.strictEqual((await admin('PATCH', `/api/users/${adderUser.id}`, { permissions: ['archive', 'bogus'] })).status, 200);
+    assert.deepStrictEqual((await adder('GET', '/api/me')).body.permissions, ['archive'], 'הרשאה לא מוכרת מסוננת');
+    assert.strictEqual((await adder('POST', `/api/vehicles/${addId}/archive`, { archived: true })).status, 200, 'הרשאת ארכוב עובדת');
+    // עריכת משתמש: אימייל כפול, אימייל לא תקין, שינוי עצמי
+    assert.strictEqual((await admin('PATCH', `/api/users/${adderUser.id}`, { email: 'viewer@example.com' })).status, 409);
+    assert.strictEqual((await admin('PATCH', `/api/users/${adderUser.id}`, { email: 'nope' })).status, 400);
+    assert.strictEqual((await admin('PATCH', `/api/users/${adderUser.id}`, { email: 'adder2@example.com', name: 'שם חדש', role: 'admin' })).status, 200);
+    const meAdmin = (await admin('GET', '/api/me')).body;
+    assert.strictEqual((await admin('PATCH', `/api/users/${meAdmin.id}`, { role: 'user' })).status, 400, 'מנהל לא מוריד את עצמו');
+    assert.strictEqual((await adder('GET', '/api/users')).status, 200, 'משתמש ששודרג למנהל רואה משתמשים');
+    // השבתה מנתקת
+    assert.strictEqual((await admin('PATCH', `/api/users/${adderUser.id}`, { active: false })).status, 200);
+    assert.strictEqual((await adder('GET', '/api/vehicles')).status, 401, 'משתמש מושבת מנותק');
     console.log('כל הבדיקות עברו ✔');
   } catch (e) { console.error('נכשל:', e); process.exitCode = 1; }
   finally { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); }

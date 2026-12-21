@@ -22,6 +22,33 @@ async function api(url, opts = {}) {
   return data;
 }
 
+// ---------- הרשאות ----------
+const can = p => me.role === 'admin' || me.permissions.includes(p);
+const PERM_PRESETS = {
+  'צפייה בלבד': [],
+  'הוספה בלבד (כולל תמונות)': ['add', 'photos'],
+  'עורך': ['add', 'edit', 'issues', 'photos', 'export', 'import'],
+  'הכל (ללא ניהול משתמשים)': ['add', 'edit', 'issues', 'photos', 'archive', 'export', 'import'],
+};
+const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+function permSummary(u) {
+  if (u.role === 'admin') return 'מנהל מערכת (הכל)';
+  for (const [name, list] of Object.entries(PERM_PRESETS)) if (sameSet(u.permissions, list)) return name.replace(' (כולל תמונות)', '').replace(' (ללא ניהול משתמשים)', '');
+  return `${u.permissions.length} הרשאות`;
+}
+const permsHtml = selected => `<div class="presets">${Object.keys(PERM_PRESETS).map(n => `<button type="button" class="sec small" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+  <div class="checks permchecks">${Object.entries(config.permissions).map(([k, t]) => `<label class="chk"><input type="checkbox" name="perm" value="${k}" ${selected.includes(k) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div>`;
+function bindPerms(root) {
+  root.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
+    const list = PERM_PRESETS[b.dataset.preset];
+    root.querySelectorAll('input[name=perm]').forEach(c => (c.checked = list.includes(c.value)));
+  });
+  const role = root.querySelector('select[name=role]');
+  const sync = () => { const adm = role && role.value === 'admin'; root.querySelector('.permbox').style.opacity = adm ? .45 : 1; root.querySelectorAll('input[name=perm],[data-preset]').forEach(c => (c.disabled = adm)); };
+  if (role) { role.onchange = sync; sync(); }
+}
+const pickedPerms = form => [...form.querySelectorAll('input[name=perm]:checked')].map(c => c.value);
+
 // ---------- עדכונים ----------
 // האתר נטען מחדש מהשרת בכל פתיחה, ולכן עדכוני קוד מגיעים לנייד בלי APK חדש. כאן בודקים אם השרת התעדכן בזמן שהאפליקציה פתוחה.
 let appBuild = null, webUpdate = false, apkUpdate = null;
@@ -55,15 +82,25 @@ async function onCheckUpdates() {
   } catch { toast('אין חיבור לשרת, נסו שוב'); }
 }
 setInterval(() => checkUpdates().catch(() => {}), 5 * 60e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdates().catch(() => {}); });
+async function refreshMe() {
+  if (!me) return;
+  try {
+    const m = await api('/api/me');
+    if (m.role !== me.role || m.permissions.join() !== me.permissions.join()) { me = m; render(); } // ההרשאות שונו על ידי מנהל
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkUpdates().catch(() => {}); refreshMe(); } });
 
 const PAGE_TITLES = { search: 'איתור רכב', new: 'הוספת רכב', summary: 'סיכום', import: 'ייבוא מאקסל', models: 'דגמים', users: 'משתמשים' };
 function layout(active, inner, title) {
-  const items = [['search', 'איתור רכב', '🔍'], ['new', 'הוספת רכב', '➕'], ['summary', 'סיכום', '📊'], ['import', 'ייבוא מאקסל', '📥']];
+  const items = [['search', 'איתור רכב', '🔍']];
+  if (can('add')) items.push(['new', 'הוספת רכב', '➕']);
+  items.push(['summary', 'סיכום', '📊']);
+  if (can('import')) items.push(['import', 'ייבוא מאקסל', '📥']);
   if (me.role === 'admin') items.push(['models', 'דגמים', '🏷️'], ['users', 'משתמשים', '👥']);
   return `<header class="top"><button id="menuBtn" aria-label="תפריט">☰<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><span class="ttl">${esc(title || PAGE_TITLES[active] || '')}</span></header>
   <div id="scrim"></div>
-  <aside id="drawer"><div class="dh">🚗 ניהול מלאי רכבים<div class="who">${esc(me.name)}</div></div>
+  <aside id="drawer"><div class="dh">🚗 ניהול מלאי רכבים<div class="who">${esc(me.name)} · ${esc(permSummary(me))}</div></div>
     <nav>${items.map(([k, t, ic]) => `<a data-go="#/${k === 'search' ? 'search' : k}" class="${active === k ? 'active' : ''}"><span>${ic}</span>${t}</a>`).join('')}</nav>
     <div class="df"><div class="muted" id="verInfo" style="margin-bottom:6px;text-align:center">${esc(verText())}</div><button class="sec" id="updBtn">🔄 בדוק עדכונים<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><button class="sec" id="logout" style="margin-top:6px">יציאה</button></div></aside>
   <main>${inner}</main>`;
@@ -136,16 +173,16 @@ async function searchView() {
         <div style="min-width:120px;flex:1"><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
         <label class="chk" style="margin-bottom:9px"><input type="checkbox" name="archived" value="1" ${s.q.archived ? 'checked' : ''}> ארכיון</label>
         <div class="row" style="width:100%"><button>חיפוש</button><button type="button" class="sec" id="all">הצג הכל</button>
-        <a class="btn sec" id="exp">ייצוא לאקסל</a></div></form></details></div>
+        ${can('export') ? '<a class="btn sec" id="exp">ייצוא לאקסל</a>' : ''}</div></form></details></div>
     <div class="card" id="results">טוען…</div>
-    <button class="fab" id="fab" aria-label="הוספת רכב">+</button>`);
+    ${can('add') ? '<button class="fab" id="fab" aria-label="הוספת רכב">+</button>' : ''}`);
   bindNav();
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { searchState = { mode: b.dataset.mode, q: {}, sort: searchState.sort }; searchView(); });
   const run = async () => {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(searchState.q)) for (const x of [].concat(v)) if (x) params.append(k, x);
     const box = document.getElementById('results');
-    document.getElementById('exp').href = '/api/export.xlsx?' + params;
+    const ex = document.getElementById('exp'); if (ex) ex.href = '/api/export.xlsx?' + params;
     try {
       const rows = await api('/api/vehicles?' + params);
       const COLS = [['vin', 'מספר שלדה'], ['model_code', 'דגם'], ['model_text', 'קוד דגם'], ['color', 'צבע'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'], ['location', 'מיקום'], ['updated_at', 'עודכן']];
@@ -195,7 +232,7 @@ async function searchView() {
     if (window.innerWidth < 700) document.querySelector('details.filters').open = false; // חוסך מקום במסך קטן
   };
   document.getElementById('all').onclick = () => { searchState.q = {}; searchView(); };
-  document.getElementById('fab').onclick = () => (location.hash = '#/new');
+  const fab = document.getElementById('fab'); if (fab) fab.onclick = () => (location.hash = '#/new');
   run();
 }
 
@@ -219,6 +256,7 @@ function vehicleForm(v = {}) {
 }
 
 async function newView() {
+  if (!can('add')) { location.hash = '#/search'; return; }
   try { await loadModels(); } catch {}
   $app.innerHTML = layout('new', `<div class="card"><div id="msg"></div>
     <form id="f">${vehicleForm({ arrival_date: new Date().toISOString().slice(0, 10) })}
@@ -314,23 +352,23 @@ async function vehicleView(id) {
   const open = v.issues.filter(i => !i.resolved), done = v.issues.filter(i => i.resolved);
   const issueRow = i => `<div class="issue ${i.resolved ? 'done' : ''}"><div><div class="txt">${esc(i.description)}</div>
     <div class="muted">נפתחה ע"י ${esc(i.created_by_name)} · ${fmtTs(i.created_at)}${i.resolved ? ` · טופלה ע"י ${esc(i.resolved_by_name)} · ${fmtTs(i.resolved_at)}` : ''}</div></div>
-    <button class="small ${i.resolved ? 'sec' : ''}" data-issue="${i.id}" data-res="${i.resolved ? 0 : 1}">${i.resolved ? 'פתח מחדש' : 'סמן כטופלה'}</button></div>`;
+    ${can('issues') ? `<button class="small ${i.resolved ? 'sec' : ''}" data-issue="${i.id}" data-res="${i.resolved ? 0 : 1}">${i.resolved ? 'פתח מחדש' : 'סמן כטופלה'}</button>` : ''}</div>`;
   $app.innerHTML = layout('search', `
     <p style="margin:0 0 8px"><a href="#/search" class="muted">→ חזרה לחיפוש</a></p>
     <div class="card"><div class="row" style="justify-content:space-between;align-items:center">
       <h2 style="margin:0" dir="ltr">${esc(v.vin)}</h2>${statusBadge(v.status)}</div>
       <div class="muted" style="margin-top:6px">נוצר ע"י <b>${esc(v.created_by_name)}</b> · ${fmtTs(v.created_at)} &nbsp;|&nbsp; עודכן לאחרונה ע"י <b>${esc(v.updated_by_name)}</b> · ${fmtTs(v.updated_at)}</div>
       ${v.archived ? '<p class="warn">הרכב בארכיון</p>' : ''}
-      ${me.role === 'admin' ? `<button class="sec small" id="arch">${v.archived ? 'שחזור מהארכיון' : 'העברה לארכיון'}</button>` : ''}
+      ${can('archive') ? `<button class="sec small" id="arch">${v.archived ? 'שחזור מהארכיון' : 'העברה לארכיון'}</button>` : ''}
       ${v.video_url ? `<p><a href="${esc(v.video_url)}" target="_blank" rel="noopener noreferrer">▶ צפייה בסרטון</a></p>` : ''}</div>
-    <div class="card"><h3>פרטי רכב</h3><div id="msg"></div><form id="f">${vehicleForm(v)}<button style="margin-top:14px">שמירת שינויים</button></form></div>
+    <div class="card"><h3>פרטי רכב</h3><div id="msg"></div><form id="f"><fieldset class="plain" ${can('edit') ? '' : 'disabled'}>${vehicleForm(v)}</fieldset>${can('edit') ? '<button style="margin-top:14px">שמירת שינויים</button>' : '<p class="muted" style="margin:10px 0 0">צפייה בלבד: אין לך הרשאה לערוך</p>'}</form></div>
     <div class="card"><h3>תקלות לטיפול (${open.length})</h3>${open.map(issueRow).join('') || '<div class="muted">אין תקלות פתוחות</div>'}
-      <form id="if" class="row" style="margin-top:12px"><div style="flex:1;min-width:220px"><input name="description" placeholder="תיאור תקלה חדשה" required></div><button>הוספת תקלה</button></form>
+      ${can('issues') ? '<form id="if" class="row" style="margin-top:12px"><div style="flex:1;min-width:220px"><input name="description" placeholder="תיאור תקלה חדשה" required></div><button>הוספת תקלה</button></form>' : ''}
       ${done.length ? `<h3 style="margin-top:18px">תקלות שטופלו (${done.length})</h3>${done.map(issueRow).join('')}` : ''}</div>
     <div class="card"><h3>תמונות (${v.photos.length})</h3>
       <div class="photos">${v.photos.map(p => `<figure><img src="/api/photos/${p.id}/file" data-full="/api/photos/${p.id}/file" alt="">
-        <figcaption>${esc(p.uploaded_by_name)} · ${fmtTs(p.uploaded_at)}</figcaption><button class="danger small" data-photo="${p.id}">✕</button></figure>`).join('')}</div>
-      <form id="pf" style="margin-top:10px">${photoPickerHtml()}<button class="save" id="pfSave" style="margin-top:10px" disabled>העלאה</button></form></div>
+        <figcaption>${esc(p.uploaded_by_name)} · ${fmtTs(p.uploaded_at)}</figcaption>${can('photos') ? `<button class="danger small" data-photo="${p.id}">✕</button>` : ''}</figure>`).join('')}</div>
+      ${can('photos') ? `<form id="pf" style="margin-top:10px">${photoPickerHtml()}<button class="save" id="pfSave" style="margin-top:10px" disabled>העלאה</button></form>` : ''}</div>
     <div class="card"><h3>היסטוריית שינויים</h3><div class="hist-wrap"><ul class="history">
       ${v.history.map(h => `<li><b>${esc(h.user_name)}</b> ${describeChange(h)}<div class="muted">${fmtTs(h.at)}</div></li>`).join('')}</ul></div></div>
     <dialog id="dlg"><img id="big" alt=""></dialog>`, 'כרטיס רכב');
@@ -338,18 +376,20 @@ async function vehicleView(id) {
   const reload = () => vehicleView(id);
   document.getElementById('f').onsubmit = async e => {
     e.preventDefault();
+    if (!can('edit')) return;
     try { await api('/api/vehicles/' + id, { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); reload(); }
     catch (err) { showErr(document.getElementById('msg'), err); window.scrollTo(0, 0); }
   };
   const ab = document.getElementById('arch');
   if (ab) ab.onclick = async () => { try { await api(`/api/vehicles/${id}/archive`, { method: 'POST', body: { archived: !v.archived } }); reload(); } catch (err) { alert(err.message); } };
-  document.getElementById('if').onsubmit = async e => {
+  const ifm = document.getElementById('if');
+  if (ifm) ifm.onsubmit = async e => {
     e.preventDefault();
     try { await api(`/api/vehicles/${id}/issues`, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); reload(); } catch (err) { alert(err.message); }
   };
   const pfSave = document.getElementById('pfSave');
-  const pfPicker = initPhotoPicker(document.getElementById('pf'), n => { pfSave.disabled = !n; pfSave.textContent = n ? `העלאה (${n})` : 'העלאה'; });
-  document.getElementById('pf').onsubmit = async e => {
+  const pfPicker = pfSave && initPhotoPicker(document.getElementById('pf'), n => { pfSave.disabled = !n; pfSave.textContent = n ? `העלאה (${n})` : 'העלאה'; });
+  if (pfSave) document.getElementById('pf').onsubmit = async e => {
     e.preventDefault();
     pfSave.disabled = true; pfSave.textContent = 'מעלה…';
     try { await uploadPhotos(id, pfPicker.files()); reload(); }
@@ -388,6 +428,7 @@ async function summaryView() {
 
 // ---------- ייבוא ----------
 function importView() {
+  if (!can('import')) { location.hash = '#/search'; return; }
   $app.innerHTML = layout('import', `<div class="card">
     <p class="muted">קובץ xlsx עם כותרות בשורה הראשונה. חובה: "מספר שלדה" ו"דגם" (מהרשימה). "קוד דגם" הוא שדה חופשי. שלדות שכבר קיימות מדולגות. <a href="/api/import-template.xlsx">הורדת תבנית</a></p>
     <div id="msg"></div><form id="f" class="row"><div><input type="file" name="file" accept=".xlsx" required></div>
@@ -428,30 +469,49 @@ async function usersView() {
   $app.innerHTML = layout('users', '<div class="card">טוען…</div>'); bindNav();
   const users = await api('/api/users');
   $app.innerHTML = layout('users', `
-    <div class="card"><h2>משתמשים</h2><div id="msg"></div>
-      <table><thead><tr><th>שם</th><th>אימייל</th><th>הרשאה</th><th>סטטוס</th><th></th></tr></thead><tbody>
-      ${users.map(u => `<tr><td>${esc(u.name)}</td><td dir="ltr" style="text-align:right">${esc(u.email)}</td>
-        <td>${u.role === 'admin' ? 'מנהל' : 'משתמש'}</td><td>${u.active ? 'פעיל' : '<span class="warn">מושבת</span>'}</td>
-        <td><button class="sec small" data-act="toggle" data-id="${u.id}" data-active="${u.active ? 0 : 1}">${u.active ? 'השבתה' : 'הפעלה'}</button>
-            <button class="sec small" data-act="pw" data-id="${u.id}">סיסמה חדשה</button></td></tr>`).join('')}</tbody></table></div>
+    <div class="card"><div id="msg"></div>
+      <table><thead><tr><th>שם</th><th>הרשאות</th><th>סטטוס</th><th></th></tr></thead><tbody>
+      ${users.map(u => `<tr><td>${esc(u.name)}<div class="muted" dir="ltr" style="text-align:right">${esc(u.email)}</div></td>
+        <td>${esc(permSummary(u))}</td><td>${u.active ? 'פעיל' : '<span class="warn">מושבת</span>'}</td>
+        <td><button class="sec small" data-edit="${u.id}">עריכה</button></td></tr>`).join('')}</tbody></table></div>
     <div class="card"><h3>הוספת משתמש</h3>
-      <p class="muted">האימייל חייב להיות זהה לחשבון הגוגל של המשתמש כדי שיוכל להתחבר עם Google. ללא סיסמה - כניסה עם גוגל בלבד.</p>
-      <form id="nf" class="grid"><div><label>שם</label><input name="name" required></div><div><label>אימייל</label><input type="email" name="email" required dir="ltr"></div>
+      <p class="muted">האימייל חייב להיות זהה לחשבון הגוגל של המשתמש כדי שיוכל להתחבר עם Google. ללא סיסמה: כניסה עם גוגל בלבד.</p>
+      <form id="nf"><div class="grid"><div><label>שם</label><input name="name" required></div><div><label>אימייל</label><input type="email" name="email" required dir="ltr"></div>
         <div><label>סיסמה (לא חובה, 8+ תווים)</label><input type="password" name="password" autocomplete="new-password"></div>
-        <div><label>הרשאה</label><select name="role"><option value="user">משתמש</option><option value="admin">מנהל</option></select></div>
-        <div style="align-self:end"><button>הוספה</button></div></form></div>`);
+        <div><label>תפקיד</label><select name="role"><option value="user">משתמש</option><option value="admin">מנהל מערכת</option></select></div></div>
+        <div class="permbox" style="margin-top:10px"><label>הרשאות</label>${permsHtml(PERM_PRESETS['עורך'])}</div>
+        <button style="margin-top:12px">הוספה</button></form></div>
+    <dialog id="ud" class="wide"><form id="uf" method="dialog"></form></dialog>`);
   bindNav();
-  const msg = () => document.getElementById('msg');
-  document.getElementById('nf').onsubmit = async e => {
+  const nf = document.getElementById('nf'); bindPerms(nf);
+  nf.onsubmit = async e => {
     e.preventDefault();
-    try { await api('/api/users', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); usersView(); } catch (err) { alert(err.message); }
+    const body = Object.fromEntries(new FormData(nf)); delete body.perm; body.permissions = pickedPerms(nf);
+    try { await api('/api/users', { method: 'POST', body }); usersView(); } catch (err) { alert(err.message); }
   };
-  document.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
-    try {
-      if (b.dataset.act === 'toggle') await api('/api/users/' + b.dataset.id, { method: 'PATCH', body: { active: b.dataset.active === '1' } });
-      else { const pw = prompt('סיסמה חדשה (8 תווים לפחות):'); if (!pw) return; await api('/api/users/' + b.dataset.id, { method: 'PATCH', body: { password: pw } }); alert('הסיסמה עודכנה'); }
-      usersView();
-    } catch (err) { showErr(msg(), err); }
+  const dlg = document.getElementById('ud'), uf = document.getElementById('uf');
+  document.querySelectorAll('[data-edit]').forEach(btn => btn.onclick = () => {
+    const u = users.find(x => x.id === Number(btn.dataset.edit)), self = u.id === me.id;
+    uf.innerHTML = `<h3>עריכת משתמש</h3><div id="umsg"></div>
+      <div class="grid"><div><label>שם</label><input name="name" value="${esc(u.name)}" required></div>
+        <div><label>אימייל</label><input type="email" name="email" value="${esc(u.email)}" dir="ltr" required></div>
+        <div><label>תפקיד</label><select name="role" ${self ? 'disabled' : ''}><option value="user" ${u.role === 'user' ? 'selected' : ''}>משתמש</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>מנהל מערכת</option></select></div>
+        <div><label>סיסמה חדשה (ריק = ללא שינוי)</label><input type="password" name="password" autocomplete="new-password"></div></div>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" name="active" ${u.active ? 'checked' : ''} ${self ? 'disabled' : ''}> משתמש פעיל</label>
+      <div class="permbox" style="margin-top:10px"><label>הרשאות ${u.role === 'admin' ? '(מנהל מערכת מורשה לכל דבר)' : ''}</label>${permsHtml(u.permissions)}</div>
+      <div class="row" style="margin-top:14px"><button>שמירה</button><button type="button" class="sec" id="ucancel">ביטול</button></div>`;
+    bindPerms(uf);
+    uf.querySelector('#ucancel').onclick = () => dlg.close();
+    uf.onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(uf);
+      const body = { name: fd.get('name'), email: fd.get('email'), permissions: pickedPerms(uf) };
+      if (!self) { body.role = fd.get('role'); body.active = uf.querySelector('[name=active]').checked; }
+      if (fd.get('password')) body.password = fd.get('password');
+      try { await api('/api/users/' + u.id, { method: 'PATCH', body }); dlg.close(); usersView(); }
+      catch (err) { showErr(uf.querySelector('#umsg'), err); }
+    };
+    dlg.showModal();
   });
 }
 

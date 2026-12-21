@@ -29,6 +29,21 @@ const STATUSES = {
   sold: 'נמכר',
 };
 
+// הרשאות. מנהל מערכת (admin) מורשה לכל דבר. משתמש רגיל מקבל רק את מה שהוגדר לו; צפייה ברכבים מותרת לכל משתמש פעיל.
+const PERMS = {
+  add: 'הוספת רכב',
+  edit: 'עריכת פרטי רכב וסטטוס',
+  issues: 'ניהול תקלות',
+  photos: 'העלאה והסרה של תמונות',
+  archive: 'העברה לארכיון (מחיקה)',
+  export: 'ייצוא לאקסל',
+  import: 'ייבוא מאקסל',
+};
+const DEFAULT_PERMS = ['add', 'edit', 'issues', 'photos', 'export', 'import'];
+const parsePerms = v => [...new Set((Array.isArray(v) ? v : String(v || '').split(',')).map(x => String(x).trim()).filter(x => PERMS[x]))];
+const can = (user, perm) => user.role === 'admin' || user.permissions.includes(perm);
+const requirePerm = perm => (req, res, next) => (can(req.user, perm) ? next() : fail(res, 403, 'אין לך הרשאה לפעולה זו'));
+
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
@@ -78,7 +93,7 @@ async function createSession(res, userId, remember) {
 async function loadUser(req, res) {
   const token = parseCookies(req).sid;
   if (!token) return null;
-  const row = await one(`SELECT u.id, u.email, u.name, u.role, u.active, s.expires_at, s.remember
+  const row = await one(`SELECT u.id, u.email, u.name, u.role, u.active, u.permissions, s.expires_at, s.remember
     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1`, [token]);
   if (!row || Number(row.expires_at) < Date.now() || !row.active) return null;
   // חידוש תוקף: כשנשארה פחות ממחצית התקופה, מאריכים (כך מי שמשתמש באפליקציה לא נזרק החוצה)
@@ -87,7 +102,7 @@ async function loadUser(req, res) {
     await query('UPDATE sessions SET expires_at = $1 WHERE token = $2', [Date.now() + ttl, token]);
     setSid(res, token, !!row.remember);
   }
-  return { id: row.id, email: row.email, name: row.name, role: row.role };
+  return { id: row.id, email: row.email, name: row.name, role: row.role, permissions: parsePerms(row.permissions) };
 }
 const requireAuth = async (req, res, next) => {
   const u = await loadUser(req, res);
@@ -115,7 +130,7 @@ function tooManyAttempts(key) {
   return list.length >= 10;
 }
 
-route.get('/api/config', (req, res) => res.json({ googleEnabled: !!(GOOGLE_ID && GOOGLE_SECRET), statuses: STATUSES }));
+route.get('/api/config', (req, res) => res.json({ googleEnabled: !!(GOOGLE_ID && GOOGLE_SECRET), statuses: STATUSES, permissions: PERMS }));
 
 route.post('/api/login', async (req, res) => {
   const email = clean(req.body.email) || '';
@@ -128,7 +143,7 @@ route.post('/api/login', async (req, res) => {
     return fail(res, 401, 'אימייל או סיסמה שגויים');
   }
   await createSession(res, u.id, !!req.body.remember);
-  res.json({ id: u.id, name: u.name, email: u.email, role: u.role });
+  res.json({ id: u.id, name: u.name, email: u.email, role: u.role, permissions: parsePerms(u.permissions) });
 });
 
 route.post('/api/logout', async (req, res) => {
@@ -293,7 +308,7 @@ async function insertVehicle(q, d, userId) {
   return r.rows[0].id;
 }
 
-route.post('/api/vehicles', requireAuth, async (req, res) => {
+route.post('/api/vehicles', requireAuth, requirePerm('add'), async (req, res) => {
   let d;
   try { d = validateVehicle(req.body); await assertModel(query, d.model_code); } catch (e) { return fail(res, 400, e.message); }
   if (await one('SELECT 1 FROM vehicles WHERE vin = $1', [d.vin])) return fail(res, 409, 'מספר שלדה זה כבר קיים במערכת');
@@ -319,7 +334,7 @@ route.get('/api/vehicles/:id', requireAuth, async (req, res) => {
   res.json(v);
 });
 
-route.patch('/api/vehicles/:id', requireAuth, async (req, res) => {
+route.patch('/api/vehicles/:id', requireAuth, requirePerm('edit'), async (req, res) => {
   const v = await one('SELECT * FROM vehicles WHERE id = $1', [parseInt(req.params.id, 10) || 0]);
   if (!v) return fail(res, 404, 'רכב לא נמצא');
   let d;
@@ -340,7 +355,7 @@ route.patch('/api/vehicles/:id', requireAuth, async (req, res) => {
 });
 
 // ארכיון (מנהל בלבד): הרכב נשאר במערכת עם כל ההיסטוריה, אך מוסתר מהחיפוש
-route.post('/api/vehicles/:id/archive', requireAuth, requireAdmin, async (req, res) => {
+route.post('/api/vehicles/:id/archive', requireAuth, requirePerm('archive'), async (req, res) => {
   const v = await one('SELECT * FROM vehicles WHERE id = $1', [parseInt(req.params.id, 10) || 0]);
   if (!v) return fail(res, 404, 'רכב לא נמצא');
   const a = req.body.archived ? 1 : 0;
@@ -376,7 +391,7 @@ const COLS = [
   ['video_url', 'קישור לסרטון'], ['customer_name', 'לקוח'], ['sale_price', 'מחיר מכירה'], ['sold_date', 'תאריך מכירה'],
 ];
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-route.get('/api/export.xlsx', requireAuth, async (req, res) => {
+route.get('/api/export.xlsx', requireAuth, requirePerm('export'), async (req, res) => {
   const rows = await queryVehicles(req, 100000);
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('רכבים', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
@@ -388,7 +403,7 @@ route.get('/api/export.xlsx', requireAuth, async (req, res) => {
   res.send(Buffer.from(await wb.xlsx.writeBuffer()));
 });
 
-route.get('/api/import-template.xlsx', requireAuth, async (req, res) => {
+route.get('/api/import-template.xlsx', requireAuth, requirePerm('import'), async (req, res) => {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('רכבים', { views: [{ rightToLeft: true }] });
   const cols = COLS.filter(([k]) => !['customer_name', 'sale_price', 'sold_date'].includes(k));
@@ -407,7 +422,7 @@ const cellText = c => {
   if (typeof c === 'object') return String(c.text ?? c.result ?? (c.richText || []).map(t => t.text).join('') ?? '').trim();
   return String(c).trim();
 };
-route.post('/api/import', requireAuth, (req, res, next) => {
+route.post('/api/import', requireAuth, requirePerm('import'), (req, res, next) => {
   importUpload.single('file')(req, res, err => {
     if (err) return fail(res, 400, err.code === 'LIMIT_FILE_SIZE' ? 'קובץ גדול מ-4MB' : err.message);
     next();
@@ -459,7 +474,7 @@ route.post('/api/import', requireAuth, (req, res, next) => {
 });
 
 // תקלות
-route.post('/api/vehicles/:id/issues', requireAuth, async (req, res) => {
+route.post('/api/vehicles/:id/issues', requireAuth, requirePerm('issues'), async (req, res) => {
   const v = await one('SELECT id FROM vehicles WHERE id = $1', [parseInt(req.params.id, 10) || 0]);
   if (!v) return fail(res, 404, 'רכב לא נמצא');
   const text = clean(req.body.description);
@@ -473,7 +488,7 @@ route.post('/api/vehicles/:id/issues', requireAuth, async (req, res) => {
   res.status(201).json({ id });
 });
 
-route.patch('/api/issues/:id', requireAuth, async (req, res) => {
+route.patch('/api/issues/:id', requireAuth, requirePerm('issues'), async (req, res) => {
   const i = await one('SELECT * FROM issues WHERE id = $1', [parseInt(req.params.id, 10) || 0]);
   if (!i) return fail(res, 404, 'תקלה לא נמצאה');
   const resolved = req.body.resolved ? 1 : 0;
@@ -488,7 +503,7 @@ route.patch('/api/issues/:id', requireAuth, async (req, res) => {
 });
 
 // תמונות (נשמרות במסד הנתונים; הדפדפן מקטין אותן לפני ההעלאה)
-route.post('/api/vehicles/:id/photos', requireAuth, async (req, res, next) => {
+route.post('/api/vehicles/:id/photos', requireAuth, requirePerm('photos'), async (req, res, next) => {
   const vid = parseInt(req.params.id, 10) || 0;
   if (!(await one('SELECT 1 FROM vehicles WHERE id = $1', [vid]))) return fail(res, 404, 'רכב לא נמצא');
   req.vehicleId = vid;
@@ -516,7 +531,7 @@ route.get('/api/photos/:id/file', requireAuth, async (req, res) => {
   res.send(Buffer.from(p.data));
 });
 
-route.delete('/api/photos/:id', requireAuth, async (req, res) => {
+route.delete('/api/photos/:id', requireAuth, requirePerm('photos'), async (req, res) => {
   const p = await one('SELECT id, vehicle_id, original_name FROM photos WHERE id = $1 AND removed = 0', [parseInt(req.params.id, 10) || 0]);
   if (!p) return fail(res, 404, 'תמונה לא נמצאה');
   await tx(async q => {
@@ -529,42 +544,64 @@ route.delete('/api/photos/:id', requireAuth, async (req, res) => {
 });
 
 // ---------- ניהול משתמשים (מנהל בלבד) ----------
+const userRow = u => ({ id: u.id, email: u.email, name: u.name, role: u.role, active: u.active, created_at: u.created_at,
+  has_password: u.has_password, permissions: parsePerms(u.permissions) });
+
 route.get('/api/users', requireAuth, requireAdmin, async (req, res) =>
-  res.json(await all('SELECT id, email, name, role, active, created_at, (password_hash IS NOT NULL) AS has_password FROM users ORDER BY id')));
+  res.json((await all('SELECT id, email, name, role, active, created_at, permissions, (password_hash IS NOT NULL) AS has_password FROM users ORDER BY id')).map(userRow)));
 
 route.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
   const email = clean(req.body.email), name = clean(req.body.name), password = req.body.password || '';
   const role = req.body.role === 'admin' ? 'admin' : 'user';
+  const perms = req.body.permissions === undefined ? DEFAULT_PERMS : parsePerms(req.body.permissions);
   if (!/^\S+@\S+\.\S+$/.test(email || '')) return fail(res, 400, 'אימייל לא תקין');
   if (!name) return fail(res, 400, 'חסר שם');
   if (password && password.length < 8) return fail(res, 400, 'סיסמה חייבת להכיל לפחות 8 תווים');
   if (await one('SELECT 1 FROM users WHERE lower(email) = lower($1)', [email])) return fail(res, 409, 'משתמש עם אימייל זה כבר קיים');
   // בלי סיסמה = כניסה עם גוגל בלבד
-  const r = await one('INSERT INTO users (email, name, role, password_hash) VALUES ($1,$2,$3,$4) RETURNING id',
-    [email, name, role, password ? hashPassword(password) : null]);
+  const r = await one('INSERT INTO users (email, name, role, password_hash, permissions) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+    [email, name, role, password ? hashPassword(password) : null, perms.join(',')]);
+  await audit(query, null, req.user.id, 'user_create', email, null, `${role}; ${perms.join(',') || 'צפייה בלבד'}`);
   res.status(201).json({ id: r.id });
 });
 
 route.patch('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
   const u = await one('SELECT * FROM users WHERE id = $1', [parseInt(req.params.id, 10) || 0]);
   if (!u) return fail(res, 404, 'משתמש לא נמצא');
-  const isSelf = u.id === req.user.id;
-  if (req.body.active !== undefined) {
-    if (isSelf && !req.body.active) return fail(res, 400, 'אי אפשר להשבית את עצמך');
-    await query('UPDATE users SET active = $1 WHERE id = $2', [req.body.active ? 1 : 0, u.id]);
-    if (!req.body.active) await query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+  const isSelf = u.id === req.user.id, b = req.body, sets = [], vals = [], changes = [];
+  const set = (col, val) => { vals.push(val); sets.push(`${col} = $${vals.length}`); };
+  if (b.active !== undefined) {
+    if (isSelf && !b.active) return fail(res, 400, 'אי אפשר להשבית את עצמך');
+    if ((b.active ? 1 : 0) !== u.active) { set('active', b.active ? 1 : 0); changes.push(`פעיל: ${b.active ? 'כן' : 'לא'}`); }
   }
-  if (req.body.role !== undefined) {
+  if (b.role !== undefined && b.role !== u.role) {
     if (isSelf) return fail(res, 400, 'אי אפשר לשנות את ההרשאה של עצמך');
-    await query('UPDATE users SET role = $1 WHERE id = $2', [req.body.role === 'admin' ? 'admin' : 'user', u.id]);
+    set('role', b.role === 'admin' ? 'admin' : 'user'); changes.push(`תפקיד: ${b.role}`);
   }
-  if (req.body.name !== undefined && clean(req.body.name)) await query('UPDATE users SET name = $1 WHERE id = $2', [clean(req.body.name), u.id]);
-  if (req.body.password) {
-    if (req.body.password.length < 8) return fail(res, 400, 'סיסמה חייבת להכיל לפחות 8 תווים');
-    await query('UPDATE users SET password_hash = $1 WHERE id = $2', [hashPassword(req.body.password), u.id]);
-    await query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+  if (b.name !== undefined && clean(b.name) && clean(b.name) !== u.name) { set('name', clean(b.name)); changes.push('שם'); }
+  if (b.email !== undefined && clean(b.email) && clean(b.email).toLowerCase() !== u.email.toLowerCase()) {
+    const email = clean(b.email);
+    if (!/^\S+@\S+\.\S+$/.test(email)) return fail(res, 400, 'אימייל לא תקין');
+    if (await one('SELECT 1 FROM users WHERE lower(email) = lower($1) AND id != $2', [email, u.id])) return fail(res, 409, 'משתמש עם אימייל זה כבר קיים');
+    set('email', email); changes.push(`אימייל: ${email}`);
   }
-  res.json({ ok: true });
+  if (b.permissions !== undefined) {
+    const perms = parsePerms(b.permissions);
+    if (perms.join(',') !== parsePerms(u.permissions).join(',')) { set('permissions', perms.join(',')); changes.push(`הרשאות: ${perms.join(',') || 'צפייה בלבד'}`); }
+  }
+  if (b.password) {
+    if (b.password.length < 8) return fail(res, 400, 'סיסמה חייבת להכיל לפחות 8 תווים');
+    set('password_hash', hashPassword(b.password)); changes.push('סיסמה');
+  }
+  if (!sets.length) return res.json({ changed: 0 });
+  vals.push(u.id);
+  await tx(async q => {
+    await q(`UPDATE users SET ${sets.join(', ')} WHERE id = $${vals.length}`, vals);
+    // שינוי סיסמה, השבתה או הרשאות מנתקים את המשתמש כדי שייכנס מחדש עם ההגדרות החדשות
+    if (b.password || (b.active !== undefined && !b.active)) await q('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+    await audit(q, null, req.user.id, 'user_update', u.email, null, changes.join('; '));
+  });
+  res.json({ changed: sets.length });
 });
 
 // ---------- סטטי ----------
