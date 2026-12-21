@@ -27,7 +27,11 @@ async function api(url, opts = {}) {
 let appBuild = null, webUpdate = false, apkUpdate = null;
 const nativeVer = (navigator.userAgent.match(/CarInventoryApp\/([\d.]+)/) || [])[1] || null; // קיים רק בתוך אפליקציית ה-APK
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
-function paintDot() { document.querySelectorAll('.upd-dot').forEach(el => (el.hidden = !(webUpdate || apkUpdate))); }
+const verText = () => `אפליקציה: ${nativeVer ? 'v' + nativeVer : 'דפדפן'} · אתר: ${appBuild ? String(appBuild).slice(-6) : '…'}${apkUpdate ? ` · זמינה v${apkUpdate.latest}` : ''}${webUpdate ? ' · יש גרסת אתר חדשה' : ''}`;
+function paintDot() {
+  document.querySelectorAll('.upd-dot').forEach(el => (el.hidden = !(webUpdate || apkUpdate)));
+  const vi = document.getElementById('verInfo'); if (vi) vi.textContent = verText();
+}
 function toast(msg, ms = 2800) {
   let t = document.getElementById('toast');
   if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
@@ -46,7 +50,7 @@ async function onCheckUpdates() {
   try {
     const v = await checkUpdates();
     if (webUpdate) { toast('יש עדכון חדש. מעדכן…', 1500); setTimeout(() => location.reload(), 600); return; }
-    if (apkUpdate && confirm(`יש גרסה חדשה של האפליקציה (${apkUpdate.latest}). להוריד עכשיו?`)) { window.open(apkUpdate.url, '_blank'); return; }
+    if (apkUpdate && confirm(`יש גרסה חדשה של האפליקציה (${apkUpdate.latest}), מותקנת ${nativeVer}. להוריד עכשיו?`)) { window.open(apkUpdate.url, '_blank'); return; }
     toast(`האפליקציה מעודכנת ✓ (${String(v.build).slice(-6)}${nativeVer ? ' · v' + nativeVer : ''})`);
   } catch { toast('אין חיבור לשרת, נסו שוב'); }
 }
@@ -61,7 +65,7 @@ function layout(active, inner, title) {
   <div id="scrim"></div>
   <aside id="drawer"><div class="dh">🚗 ניהול מלאי רכבים<div class="who">${esc(me.name)}</div></div>
     <nav>${items.map(([k, t, ic]) => `<a data-go="#/${k === 'search' ? 'search' : k}" class="${active === k ? 'active' : ''}"><span>${ic}</span>${t}</a>`).join('')}</nav>
-    <div class="df"><button class="sec" id="updBtn">🔄 בדוק עדכונים<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><button class="sec" id="logout" style="margin-top:6px">יציאה</button></div></aside>
+    <div class="df"><div class="muted" id="verInfo" style="margin-bottom:6px;text-align:center">${esc(verText())}</div><button class="sec" id="updBtn">🔄 בדוק עדכונים<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><button class="sec" id="logout" style="margin-top:6px">יציאה</button></div></aside>
   <main>${inner}</main>`;
 }
 function bindNav() {
@@ -87,7 +91,8 @@ function loginView() {
     <form id="f">
       <label>אימייל</label><input type="email" name="email" required autocomplete="username">
       <label style="margin-top:10px">סיסמה</label><input type="password" name="password" required autocomplete="current-password">
-      <button style="margin-top:14px;width:100%">כניסה</button>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" name="remember" checked> זכור אותי (להישאר מחובר)</label>
+      <button style="margin-top:12px;width:100%">כניסה</button>
     </form></div></div>`;
   if (params.get('error')) history.replaceState(null, '', '/');
   document.getElementById('f').onsubmit = async e => {

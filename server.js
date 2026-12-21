@@ -13,7 +13,8 @@ const BASE_URL = (process.env.BASE_URL
 const GOOGLE_ID = process.env.GOOGLE_CLIENT_ID;
 const GOOGLE_SECRET = process.env.GOOGLE_CLIENT_SECRET;
 const GOOGLE_DOMAIN = (process.env.GOOGLE_ALLOWED_DOMAIN || '').toLowerCase().replace(/^@/, '');
-const SESSION_DAYS = 14;
+const REMEMBER_DAYS = 180; // "זכור אותי": נשאר מחובר, והתוקף מתחדש בשימוש
+const SHORT_HOURS = 24;   // בלי "זכור אותי": עוגייה זמנית (נמחקת בסגירת הדפדפן) ותוקף יום
 const SECURE_COOKIE = BASE_URL.startsWith('https://');
 const MAX_UPLOAD = 4 * 1024 * 1024; // מגבלת גוף בקשה ב-Vercel היא 4.5MB
 
@@ -64,26 +65,32 @@ function parseCookies(req) {
   });
   return out;
 }
-function setSessionCookie(res, token, maxAgeSec) {
-  res.append('Set-Cookie',
-    `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${SECURE_COOKIE ? '; Secure' : ''}`);
+const ttlMs = remember => (remember ? REMEMBER_DAYS * 86400e3 : SHORT_HOURS * 3600e3);
+function setSid(res, token, remember) {
+  res.append('Set-Cookie', `sid=${token}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${REMEMBER_DAYS * 86400}` : ''}${SECURE_COOKIE ? '; Secure' : ''}`);
 }
-async function createSession(res, userId) {
+async function createSession(res, userId, remember) {
   const token = crypto.randomBytes(32).toString('base64url');
-  await query('INSERT INTO sessions (token, user_id, expires_at) VALUES ($1,$2,$3)',
-    [token, userId, Date.now() + SESSION_DAYS * 86400e3]);
-  setSessionCookie(res, token, SESSION_DAYS * 86400);
+  await query('INSERT INTO sessions (token, user_id, expires_at, remember) VALUES ($1,$2,$3,$4)',
+    [token, userId, Date.now() + ttlMs(remember), remember ? 1 : 0]);
+  setSid(res, token, remember);
 }
-async function loadUser(req) {
+async function loadUser(req, res) {
   const token = parseCookies(req).sid;
   if (!token) return null;
-  const row = await one(`SELECT u.id, u.email, u.name, u.role, u.active, s.expires_at
+  const row = await one(`SELECT u.id, u.email, u.name, u.role, u.active, s.expires_at, s.remember
     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1`, [token]);
   if (!row || Number(row.expires_at) < Date.now() || !row.active) return null;
+  // חידוש תוקף: כשנשארה פחות ממחצית התקופה, מאריכים (כך מי שמשתמש באפליקציה לא נזרק החוצה)
+  const ttl = ttlMs(row.remember);
+  if (res && Number(row.expires_at) - Date.now() < ttl / 2) {
+    await query('UPDATE sessions SET expires_at = $1 WHERE token = $2', [Date.now() + ttl, token]);
+    setSid(res, token, !!row.remember);
+  }
   return { id: row.id, email: row.email, name: row.name, role: row.role };
 }
 const requireAuth = async (req, res, next) => {
-  const u = await loadUser(req);
+  const u = await loadUser(req, res);
   if (!u) return fail(res, 401, 'נדרשת התחברות');
   req.user = u;
   next();
@@ -120,19 +127,19 @@ route.post('/api/login', async (req, res) => {
     loginAttempts.get(key).push(Date.now());
     return fail(res, 401, 'אימייל או סיסמה שגויים');
   }
-  await createSession(res, u.id);
+  await createSession(res, u.id, !!req.body.remember);
   res.json({ id: u.id, name: u.name, email: u.email, role: u.role });
 });
 
 route.post('/api/logout', async (req, res) => {
   const token = parseCookies(req).sid;
   if (token) await query('DELETE FROM sessions WHERE token = $1', [token]);
-  setSessionCookie(res, '', 0);
+  res.append('Set-Cookie', `sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${SECURE_COOKIE ? '; Secure' : ''}`);
   res.json({ ok: true });
 });
 
 route.get('/api/me', async (req, res) => {
-  const u = await loadUser(req);
+  const u = await loadUser(req, res);
   u ? res.json(u) : fail(res, 401, 'לא מחובר');
 });
 
@@ -171,7 +178,7 @@ route.get('/auth/google/callback', async (req, res) => {
     u = await one('INSERT INTO users (email, name, role) VALUES ($1,$2,$3) RETURNING *', [claims.email, claims.name || claims.email, 'user']);
   }
   if (!u || !u.active) return back(`החשבון ${claims.email} לא מורשה. בקשו ממנהל המערכת להוסיף אותו`);
-  await createSession(res, u.id);
+  await createSession(res, u.id, true);
   res.redirect('/');
 });
 

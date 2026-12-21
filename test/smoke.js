@@ -30,8 +30,13 @@ async function client(email, password) {
     for (let i = 0; i < 50 && !out.includes('localhost'); i++) await new Promise(r => setTimeout(r, 100));
     const pw = n => out.split('\n').find(l => l.includes(n)).split('סיסמה: ')[1].trim();
 
+    await fetch(base + '/api/config'); // מפעיל אתחול מסד ויצירת משתמשים
     const ver = await fetch(base + '/api/version').then(r => r.json());
     assert.ok(ver.build && ver.apk.latest && ver.apk.url, 'גרסה זמינה גם בלי התחברות');
+    // "זכור אותי": עוגייה קבועה (Max-Age) רק כשביקשו; בלי זה עוגייה זמנית
+    const lg = async remember => (await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'user1@example.com', password: pw('user1@example.com'), remember }) })).headers.get('set-cookie');
+    assert.ok(/Max-Age=15552000/.test(await lg(true)), 'זכור אותי = עוגייה קבועה');
+    assert.ok(!/Max-Age/.test(await lg(false)), 'בלי זכור אותי = עוגיית סשן');
     const anon = await client();
     assert.strictEqual((await anon('GET', '/api/vehicles')).status, 401, 'חייבים התחברות');
     assert.strictEqual((await anon('POST', '/api/login', { email: 'user1@example.com', password: 'wrong' })).status, 401);
