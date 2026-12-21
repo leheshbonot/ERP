@@ -50,3 +50,5 @@ tr.click { cursor:pointer; } tr.click:hover { background:#f0f5ff; }
 .hist-wrap { max-height:420px; overflow:auto; }
 dialog { border:0; border-radius:10px; padding:0; max-width:92vw; } dialog img { max-width:90vw; max-height:85vh; display:block; }
 @media (max-width:600px){ th:nth-child(5), td:nth-child(5){display:none} }
+
+th.sortable { cursor:pointer; user-select:none; } th.sortable:hover { color:var(--ink); }

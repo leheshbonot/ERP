@@ -39,11 +39,11 @@ async function client(email, password) {
     const admin = await client('admin@example.com', pw('admin@example.com'));
 
     // משתמש 1 יוצר רכב
-    const c = await u1('POST', '/api/vehicles', { vin: 'lzsabc12345', model_code: 'GC-4', arrival_date: '2026-12-01', description: 'רכב ראשון' });
+    const c = await u1('POST', '/api/vehicles', { vin: 'lzsabc12345', model_code: 'ארגז', arrival_date: '2026-12-01', description: 'רכב ראשון' });
     assert.strictEqual(c.status, 201);
     const id = c.body.id;
-    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'LZSABC12345', model_code: 'X' })).status, 409, 'שלדה כפולה');
-    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'ZZZZZ1', model_code: 'X', video_url: 'javascript:alert(1)' })).status, 400, 'קישור לא בטוח');
+    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'LZSABC12345', model_code: 'ארגז' })).status, 409, 'שלדה כפולה');
+    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'ZZZZZ1', model_code: 'ארגז', video_url: 'javascript:alert(1)' })).status, 400, 'קישור לא בטוח');
 
     // משתמש 2 משנה סטטוס, מוסיף תקלה
     assert.strictEqual((await u2('PATCH', `/api/vehicles/${id}`, { status: 'sold' })).status, 200);
@@ -68,7 +68,7 @@ async function client(email, password) {
 
     // חיפוש
     assert.strictEqual((await u1('GET', '/api/vehicles?vin=abc123')).body.length, 1);
-    assert.strictEqual((await u1('GET', '/api/vehicles?model=GC')).body.length, 1);
+    assert.strictEqual((await u1('GET', '/api/vehicles?model=' + encodeURIComponent('ארגז'))).body.length, 1);
     assert.strictEqual((await u1('GET', '/api/vehicles?from=2026-12-02')).body.length, 0);
     assert.strictEqual((await u1('GET', '/api/vehicles?status=sold')).body.length, 1);
 
@@ -78,8 +78,18 @@ async function client(email, password) {
     const nu = await admin('POST', '/api/users', { email: 'new@example.com', name: 'חדש' });
     assert.strictEqual(nu.status, 201);
     await admin('PATCH', `/api/users/${nu.body.id}`, { active: false });
+    // --- דגמים מרשימה ---
+    const ml = (await u1('GET', '/api/models')).body;
+    assert.strictEqual(ml.length, 9); assert.ok(ml.includes('4/4'));
+    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'BADMODEL1', model_code: 'לא ברשימה' })).status, 400, 'דגם חייב להיות ברשימה');
+    assert.strictEqual((await u1('POST', '/api/models', { name: 'חדש' })).status, 403, 'רק מנהל מוסיף דגם');
+    assert.strictEqual((await admin('POST', '/api/models', { name: 'חדש' })).status, 201);
+    assert.strictEqual((await admin('POST', '/api/models', { name: 'חדש' })).status, 409);
+    assert.strictEqual((await u1('PATCH', `/api/vehicles/${id}`, { model_code: 'חדש' })).status, 200, 'דגם שנוסף זמין');
+    assert.strictEqual((await u1('PATCH', `/api/vehicles/${id}`, { model_code: 'לא קיים' })).status, 400);
+    assert.strictEqual((await u1('PATCH', `/api/vehicles/${id}`, { model_code: 'ארגז' })).status, 200);
     // --- תוספות: מיקום/מכירה, ארכיון, סיכום, ייצוא וייבוא ---
-    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'NEW111', model_code: 'GC-6', status: 'in_transit', location: 'חצר' })).status, 201);
+    assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'NEW111', model_code: '6 מקומות', status: 'in_transit', location: 'חצר' })).status, 201);
     const sold = (await u1('GET', `/api/vehicles/${id}`)).body;
     assert.ok(sold.sold_date, 'תאריך מכירה אוטומטי');
     await u2('PATCH', `/api/vehicles/${id}`, { sale_price: '45000', customer_name: 'דני', color: 'לבן' });
@@ -97,9 +107,9 @@ async function client(email, password) {
     const ExcelJS = require('exceljs');
     const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('x');
     ws.addRow(['מספר שלדה', 'קוד דגם', 'סטטוס', 'תאריך הגעה']);
-    ws.addRow(['IMP0001', 'GC-4', 'בהרכבה', new Date('2026-11-05')]);
-    ws.addRow(['NEW111', 'GC-4', '', '']);          // קיים כבר
-    ws.addRow(['IMP0002', 'GC-4', 'לא קיים', '']);  // סטטוס שגוי
+    ws.addRow(['IMP0001', 'ארגז', 'בהרכבה', new Date('2026-11-05')]);
+    ws.addRow(['NEW111', 'ארגז', '', '']);          // קיים כבר
+    ws.addRow(['IMP0002', 'ארגז', 'לא קיים', '']);  // סטטוס שגוי
     const buf = await wb.xlsx.writeBuffer();
     const mk = () => { const f = new FormData(); f.append('file', new Blob([buf]), 'a.xlsx'); return f; };
     const dryR = (await u1('POST', '/api/import?dry=1', mk())).body;

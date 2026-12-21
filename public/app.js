@@ -30,6 +30,7 @@ function layout(active, inner) {
       <a data-go="#/new" class="${active === 'new' ? 'active' : ''}">הוספת רכב</a>
       <a data-go="#/summary" class="${active === 'summary' ? 'active' : ''}">סיכום</a>
       <a data-go="#/import" class="${active === 'import' ? 'active' : ''}">ייבוא מאקסל</a>
+      ${me.role === 'admin' ? `<a data-go="#/models" class="${active === 'models' ? 'active' : ''}">דגמים</a>` : ''}
       ${me.role === 'admin' ? `<a data-go="#/users" class="${active === 'users' ? 'active' : ''}">משתמשים</a>` : ''}
     </nav>
     <div class="who">${esc(me.name)} <button class="sec small" id="logout">יציאה</button></div>
@@ -64,12 +65,22 @@ function loginView() {
 }
 
 // ---------- איתור רכב ----------
-let searchState = { mode: 'model', q: {} };
+let modelsCache = [];
+const loadModels = async () => (modelsCache = await api('/api/models'));
+const modelOptions = (selected, placeholder) => {
+  const list = [...modelsCache];
+  if (selected && !list.includes(selected)) list.push(selected); // דגם ישן שאינו ברשימה
+  return `<option value="">${esc(placeholder)}</option>` + list.map(m =>
+    `<option value="${esc(m)}" ${m === selected ? 'selected' : ''}>${esc(m)}${modelsCache.includes(m) ? '' : ' (לא ברשימה)'}</option>`).join('');
+};
+
+let searchState = { mode: 'model', q: {}, sort: null };
 async function searchView() {
+  try { modelsCache = await api('/api/models?all=1'); } catch {}
   const modes = { model: 'לפי דגם', vin: 'לפי מספר שלדה', date: 'לפי תאריך הגעה' };
   const s = searchState;
   const fields = {
-    model: `<div><label>קוד דגם</label><input name="model" list="models" value="${esc(s.q.model || '')}" placeholder="חלק מהקוד מספיק"><datalist id="models"></datalist></div>`,
+    model: `<div><label>דגם</label><select name="model">${modelOptions(s.q.model, 'כל הדגמים')}</select></div>`,
     vin: `<div><label>מספר שלדה</label><input name="vin" value="${esc(s.q.vin || '')}" placeholder="חלק מהמספר מספיק" dir="ltr"></div>`,
     date: `<div><label>מתאריך</label><input type="date" name="from" value="${esc(s.q.from || '')}"></div>
            <div><label>עד תאריך</label><input type="date" name="to" value="${esc(s.q.to || '')}"></div>`,
@@ -87,7 +98,7 @@ async function searchView() {
         <a class="btn sec" id="exp" style="background:#e8edf3;color:#1c2733">ייצוא לאקסל</a></form></div>
     <div class="card" id="results">טוען…</div>`);
   bindNav();
-  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { searchState = { mode: b.dataset.mode, q: {} }; searchView(); });
+  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { searchState = { mode: b.dataset.mode, q: {}, sort: searchState.sort }; searchView(); });
   const run = async () => {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(searchState.q)) if (v) params.set(k, v);
@@ -95,18 +106,39 @@ async function searchView() {
     document.getElementById('exp').href = '/api/export.xlsx?' + params;
     try {
       const rows = await api('/api/vehicles?' + params);
-      box.innerHTML = rows.length ? `<div class="muted" style="margin-bottom:8px">נמצאו ${rows.length} רכבים</div>
-        <table><thead><tr><th>מספר שלדה</th><th>דגם</th><th>סטטוס</th><th>תאריך הגעה</th><th>מיקום</th><th>עודכן</th></tr></thead><tbody>
-        ${rows.map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td>
-          <td>${statusBadge(v.status)} ${v.open_issues ? `<div class="warn">⚠ ${v.open_issues} תקלות פתוחות</div>` : ''}</td>
-          <td>${fmtDate(v.arrival_date)}</td><td>${esc(v.location || '—')}</td><td class="muted">${esc(v.updated_by_name)}<br>${fmtTs(v.updated_at)}</td></tr>`).join('')}
-        </tbody></table>` : '<div class="muted">לא נמצאו רכבים</div>';
-      box.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => (location.hash = '#/vehicle/' + tr.dataset.id));
+      const COLS = [['vin', 'מספר שלדה'], ['model_code', 'דגם'], ['color', 'צבע'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'], ['location', 'מיקום'], ['updated_at', 'עודכן']];
+      const statusOrder = Object.keys(config.statuses);
+      const sorted = () => {
+        const so = searchState.sort; if (!so) return rows;
+        const val = v => so.key === 'status' ? statusOrder.indexOf(v.status) : (v[so.key] ?? '');
+        return [...rows].sort((a, b) => {
+          const x = val(a), y = val(b);
+          if ((x === '') !== (y === '')) return x === '' ? 1 : -1; // ערכים ריקים תמיד בסוף
+          const c = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'he', { numeric: true });
+          return so.dir === 'desc' ? -c : c;
+        });
+      };
+      const draw = () => {
+        if (!rows.length) { box.innerHTML = '<div class="muted">לא נמצאו רכבים</div>'; return; }
+        const so = searchState.sort;
+        box.innerHTML = `<div class="muted" style="margin-bottom:8px">נמצאו ${rows.length} רכבים · לחצו על כותרת למיון</div>
+          <table><thead><tr>${COLS.map(([k, t]) => `<th class="sortable" data-sort="${k}">${t}${so && so.key === k ? (so.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>
+          ${sorted().map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td><td>${esc(v.color || '—')}</td>
+            <td>${statusBadge(v.status)} ${v.open_issues ? `<div class="warn">⚠ ${v.open_issues} תקלות פתוחות</div>` : ''}</td>
+            <td>${fmtDate(v.arrival_date)}</td><td>${esc(v.location || '—')}</td><td class="muted">${esc(v.updated_by_name)}<br>${fmtTs(v.updated_at)}</td></tr>`).join('')}
+          </tbody></table>`;
+        box.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => (location.hash = '#/vehicle/' + tr.dataset.id));
+        box.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
+          const k = th.dataset.sort, cur = searchState.sort;
+          searchState.sort = cur && cur.key === k ? (cur.dir === 'asc' ? { key: k, dir: 'desc' } : null) : { key: k, dir: 'asc' };
+          draw();
+        });
+      };
+      draw();
     } catch (e) { showErr(box, e); }
   };
   document.getElementById('sf').onsubmit = e => { e.preventDefault(); searchState.q = Object.fromEntries(new FormData(e.target)); run(); };
   document.getElementById('all').onclick = () => { searchState.q = {}; searchView(); };
-  api('/api/models').then(ms => { const dl = document.getElementById('models'); if (dl) dl.innerHTML = ms.map(m => `<option value="${esc(m)}">`).join(''); });
   run();
 }
 
@@ -115,7 +147,7 @@ function vehicleForm(v = {}) {
   const st = Object.entries(config.statuses).map(([k, t]) => `<option value="${k}" ${(v.status || 'unloaded') === k ? 'selected' : ''}>${esc(t)}</option>`).join('');
   return `<div class="grid">
     <div><label>מספר שלדה *</label><input name="vin" required dir="ltr" value="${esc(v.vin)}"></div>
-    <div><label>קוד דגם *</label><input name="model_code" required value="${esc(v.model_code)}"></div>
+    <div><label>דגם *</label><select name="model_code" required>${modelOptions(v.model_code, 'בחרו דגם…')}</select></div>
     <div><label>סטטוס</label><select name="status">${st}</select></div>
     <div><label>תאריך הגעה</label><input type="date" name="arrival_date" value="${esc(v.arrival_date)}"></div>
     <div><label>תאריך הרכבה</label><input type="date" name="assembly_date" value="${esc(v.assembly_date)}"></div>
@@ -128,7 +160,8 @@ function vehicleForm(v = {}) {
   </div><label style="margin-top:14px">תיאור / הערות</label><textarea name="description">${esc(v.description)}</textarea>`;
 }
 
-function newView() {
+async function newView() {
+  try { await loadModels(); } catch {}
   $app.innerHTML = layout('new', `<div class="card"><h2>הוספת רכב</h2><div id="msg"></div>
     <form id="f">${vehicleForm({ arrival_date: new Date().toISOString().slice(0, 10) })}
       <label style="margin-top:14px">תמונות (לא חובה, אפשר לבחור כמה)</label>
@@ -192,7 +225,7 @@ async function uploadPhotos(id, files) {
 async function vehicleView(id) {
   $app.innerHTML = layout('search', '<div class="card">טוען…</div>'); bindNav();
   let v;
-  try { v = await api('/api/vehicles/' + id); } catch (e) { $app.querySelector('main').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  try { [v] = await Promise.all([api('/api/vehicles/' + id), loadModels()]); } catch (e) { $app.querySelector('main').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   const open = v.issues.filter(i => !i.resolved), done = v.issues.filter(i => i.resolved);
   const issueRow = i => `<div class="issue ${i.resolved ? 'done' : ''}"><div><div class="txt">${esc(i.description)}</div>
     <div class="muted">נפתחה ע"י ${esc(i.created_by_name)} · ${fmtTs(i.created_at)}${i.resolved ? ` · טופלה ע"י ${esc(i.resolved_by_name)} · ${fmtTs(i.resolved_at)}` : ''}</div></div>
@@ -264,7 +297,7 @@ async function summaryView() {
       ${d.sales.map(r => `<tr><td>${esc(r.month)}</td><td>${r.n}</td><td>${money(r.total)} ₪</td></tr>`).join('')}</tbody></table>` : '<div class="muted">אין עדיין מכירות עם תאריך</div>'}</div>
     <div class="card"><h3>לפי דגם</h3>${d.byModel.length ? `<table><thead><tr><th>דגם</th><th>סה"כ</th><th>בחנות</th><th>נמכרו</th></tr></thead><tbody>
       ${d.byModel.map(r => `<tr><td>${esc(r.model_code)}</td><td>${r.total}</td><td>${r.in_store}</td><td>${r.sold}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">אין נתונים</div>'}</div>`;
-  document.querySelectorAll('[data-st]').forEach(a => a.onclick = () => { searchState = { mode: 'model', q: { status: a.dataset.st } }; });
+  document.querySelectorAll('[data-st]').forEach(a => a.onclick = () => { searchState = { mode: 'model', q: { status: a.dataset.st }, sort: null }; });
 }
 
 // ---------- ייבוא ----------
@@ -284,6 +317,22 @@ function importView() {
       box.innerHTML = `<div class="card" style="background:#f0f7ff"><b>${r.dry ? 'בדיקה (לא נשמר דבר)' : 'הייבוא הושלם'}:</b> ${r.added} רכבים ${r.dry ? 'ייובאו' : 'נוספו'}, ${r.skipped.length} שורות דולגו
         ${r.skipped.length ? `<ul>${r.skipped.slice(0, 50).map(x => `<li>שורה ${x.row}: ${esc(x.reason)}</li>`).join('')}</ul>` : ''}</div>`;
     } catch (err) { showErr(box, err); }
+  };
+}
+
+// ---------- דגמים (מנהל) ----------
+async function modelsView() {
+  if (me.role !== 'admin') { location.hash = '#/search'; return; }
+  await loadModels();
+  $app.innerHTML = layout('models', `<div class="card"><h2>רשימת דגמים</h2><div id="msg"></div>
+    <p class="muted">הרכבים נבחרים מהרשימה הזו בלבד. רק מנהל יכול להוסיף דגמים.</p>
+    <ul>${modelsCache.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
+    <form id="mf" class="row" style="margin-top:12px"><div style="flex:1;min-width:220px"><label>דגם חדש</label><input name="name" required maxlength="50"></div><button>הוספה</button></form></div>`);
+  bindNav();
+  document.getElementById('mf').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('/api/models', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); modelsView(); }
+    catch (err) { showErr(document.getElementById('msg'), err); }
   };
 }
 
@@ -327,6 +376,7 @@ async function render() {
   if (route === 'new') return newView();
   if (route === 'vehicle' && arg) return vehicleView(arg);
   if (route === 'users') return usersView();
+  if (route === 'models') return modelsView();
   if (route === 'summary') return summaryView();
   if (route === 'import') return importView();
   return searchView();

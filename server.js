@@ -187,7 +187,7 @@ function queryVehicles(req, limit = 500) {
   const { model, vin, from, to, status, location, archived } = req.query;
   add('v.archived = ?', archived === '1' ? 1 : 0);
   if (location) add('v.location ILIKE ?', `%${location}%`);
-  if (model) add('v.model_code ILIKE ?', `%${model}%`);
+  if (model) add('v.model_code = ?', model);
   if (vin) add('v.vin ILIKE ?', `%${vin}%`);
   if (from) add('v.arrival_date >= ?', from);
   if (to) add('v.arrival_date <= ?', to);
@@ -197,8 +197,28 @@ function queryVehicles(req, limit = 500) {
 }
 route.get('/api/vehicles', requireAuth, async (req, res) => res.json(await queryVehicles(req)));
 
-route.get('/api/models', requireAuth, async (req, res) =>
-  res.json((await all('SELECT DISTINCT model_code FROM vehicles ORDER BY model_code')).map(r => r.model_code)));
+// רשימת הדגמים. all=1 מוסיף גם דגמים ישנים שקיימים ברכבים אך לא ברשימה (לצורך סינון בחיפוש)
+route.get('/api/models', requireAuth, async (req, res) => {
+  const names = (await all('SELECT name FROM models ORDER BY id')).map(r => r.name);
+  if (req.query.all === '1') {
+    for (const r of await all('SELECT DISTINCT model_code FROM vehicles ORDER BY model_code')) if (!names.includes(r.model_code)) names.push(r.model_code);
+  }
+  res.json(names);
+});
+
+route.post('/api/models', requireAuth, requireAdmin, async (req, res) => {
+  const name = clean(req.body.name);
+  if (!name || name.length > 50) return fail(res, 400, 'שם דגם לא תקין (עד 50 תווים)');
+  if (await one('SELECT 1 FROM models WHERE lower(name) = lower($1)', [name])) return fail(res, 409, 'הדגם כבר קיים ברשימה');
+  await query('INSERT INTO models (name, created_by) VALUES ($1,$2)', [name, req.user.id]);
+  res.status(201).json({ ok: true });
+});
+
+// דגם חייב להיות מהרשימה. רכב ותיק שדגמו לא ברשימה יכול להישאר עם הערך הקיים.
+async function assertModel(q, name, current = null) {
+  if (name === undefined || name === current) return;
+  if (!(await q('SELECT 1 FROM models WHERE name = $1', [name])).rows.length) throw new Error('הדגם חייב להיות מהרשימה. מנהל יכול להוסיף דגמים חדשים');
+}
 
 function validateVehicle(b, partial = false) {
   const out = {};
@@ -257,7 +277,7 @@ async function insertVehicle(q, d, userId) {
 
 route.post('/api/vehicles', requireAuth, async (req, res) => {
   let d;
-  try { d = validateVehicle(req.body); } catch (e) { return fail(res, 400, e.message); }
+  try { d = validateVehicle(req.body); await assertModel(query, d.model_code); } catch (e) { return fail(res, 400, e.message); }
   if (await one('SELECT 1 FROM vehicles WHERE vin = $1', [d.vin])) return fail(res, 409, 'מספר שלדה זה כבר קיים במערכת');
   const id = await tx(async q => {
     const vid = await insertVehicle(q, d, req.user.id);
@@ -285,7 +305,7 @@ route.patch('/api/vehicles/:id', requireAuth, async (req, res) => {
   const v = await one('SELECT * FROM vehicles WHERE id = $1', [parseInt(req.params.id, 10) || 0]);
   if (!v) return fail(res, 404, 'רכב לא נמצא');
   let d;
-  try { d = validateVehicle(req.body, true); } catch (e) { return fail(res, 400, e.message); }
+  try { d = validateVehicle(req.body, true); await assertModel(query, d.model_code, v.model_code); } catch (e) { return fail(res, 400, e.message); }
   if (d.vin && d.vin !== v.vin && await one('SELECT 1 FROM vehicles WHERE vin = $1 AND id != $2', [d.vin, v.id]))
     return fail(res, 409, 'מספר שלדה זה כבר קיים במערכת');
   if (d.status === 'sold' && !v.sold_date && d.sold_date === undefined) d.sold_date = new Date().toISOString().slice(0, 10);
@@ -356,7 +376,7 @@ route.get('/api/import-template.xlsx', requireAuth, async (req, res) => {
   const cols = COLS.filter(([k]) => !['customer_name', 'sale_price', 'sold_date'].includes(k));
   ws.columns = cols.map(([k, h]) => ({ header: h, key: k, width: 18 }));
   ws.getRow(1).font = { bold: true };
-  ws.addRow({ vin: 'LZSABC123456789', model_code: 'GC-4', status: 'בדרך', arrival_date: '2026-12-31', location: 'מחסן א', color: 'לבן', description: 'דוגמה - למחוק שורה זו' });
+  ws.addRow({ vin: 'LZSABC123456789', model_code: 'ארגז', status: 'בדרך', arrival_date: '2026-12-31', location: 'מחסן א', color: 'לבן', description: 'דוגמה - למחוק שורה זו' });
   res.set({ 'Content-Type': XLSX_TYPE, 'Content-Disposition': 'attachment; filename="import-template.xlsx"' });
   res.send(Buffer.from(await wb.xlsx.writeBuffer()));
 });
@@ -406,6 +426,7 @@ route.post('/api/import', requireAuth, (req, res, next) => {
       for (const [rn, raw] of rows) {
         try {
           const d = validateVehicle(raw);
+          await assertModel(q, d.model_code);
           if (seen.has(d.vin) || (await q('SELECT 1 FROM vehicles WHERE vin = $1', [d.vin])).rows.length) throw new Error('מספר שלדה כבר קיים');
           seen.add(d.vin);
           const vid = await insertVehicle(q, d, req.user.id);

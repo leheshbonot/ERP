@@ -93,6 +93,12 @@ CREATE TABLE IF NOT EXISTS photos (
   removed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_photos_vehicle ON photos(vehicle_id);
+CREATE TABLE IF NOT EXISTS models (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (${NOW})
+);
 -- יומן שינויים: שורה לכל שינוי, עם המשתמש שביצע אותו. לא נמחק לעולם.
 CREATE TABLE IF NOT EXISTS audit_log (
   id SERIAL PRIMARY KEY,
@@ -118,6 +124,12 @@ function verifyPassword(pw, stored) {
   return crypto.timingSafeEqual(expected, crypto.scryptSync(pw, Buffer.from(saltHex, 'hex'), expected.length));
 }
 
+const DEFAULT_MODELS = ['ארגז', 'סולארי קטן', 'קטן ללא סולארי', 'קטן 2 מקומות', '4/4', '6 מקומות', '4 מקומות פשוט', '4 מקומות משודרג', '2 מקומות'];
+async function seedModels() {
+  if ((await one('SELECT COUNT(*)::int AS c FROM models')).c > 0) return;
+  for (const m of DEFAULT_MODELS) await query('INSERT INTO models (name) VALUES ($1) ON CONFLICT DO NOTHING', [m]);
+}
+
 async function bootstrapUsers() {
   if ((await one('SELECT COUNT(*)::int AS c FROM users')).c > 0) return;
   const seeds = [
@@ -140,6 +152,7 @@ function init() {
   return (ready ||= (async () => {
     await exec(SCHEMA);
     await bootstrapUsers();
+    await seedModels();
     await query('DELETE FROM sessions WHERE expires_at < $1', [Date.now()]);
   })().catch(e => { ready = null; throw e; }));
 }
