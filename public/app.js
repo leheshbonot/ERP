@@ -80,7 +80,8 @@ async function searchView() {
   const modes = { model: 'לפי דגם', vin: 'לפי מספר שלדה', date: 'לפי תאריך הגעה' };
   const s = searchState;
   const fields = {
-    model: `<div><label>דגם</label><select name="model">${modelOptions(s.q.model, 'כל הדגמים')}</select></div>`,
+    model: `<div style="flex-basis:100%"><label>דגמים (אפשר לסמן כמה; בלי סימון = כולם)</label>
+      <div class="checks">${modelsCache.map(m => `<label class="chk"><input type="checkbox" name="model" value="${esc(m)}" ${(s.q.model || []).includes(m) ? 'checked' : ''}> ${esc(m)}</label>`).join('')}</div></div>`,
     vin: `<div><label>מספר שלדה</label><input name="vin" value="${esc(s.q.vin || '')}" placeholder="חלק מהמספר מספיק" dir="ltr"></div>`,
     date: `<div><label>מתאריך</label><input type="date" name="from" value="${esc(s.q.from || '')}"></div>
            <div><label>עד תאריך</label><input type="date" name="to" value="${esc(s.q.to || '')}"></div>`,
@@ -101,7 +102,7 @@ async function searchView() {
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { searchState = { mode: b.dataset.mode, q: {}, sort: searchState.sort }; searchView(); });
   const run = async () => {
     const params = new URLSearchParams();
-    for (const [k, v] of Object.entries(searchState.q)) if (v) params.set(k, v);
+    for (const [k, v] of Object.entries(searchState.q)) for (const x of [].concat(v)) if (x) params.append(k, x);
     const box = document.getElementById('results');
     document.getElementById('exp').href = '/api/export.xlsx?' + params;
     try {
@@ -137,7 +138,12 @@ async function searchView() {
       draw();
     } catch (e) { showErr(box, e); }
   };
-  document.getElementById('sf').onsubmit = e => { e.preventDefault(); searchState.q = Object.fromEntries(new FormData(e.target)); run(); };
+  document.getElementById('sf').onsubmit = e => {
+    e.preventDefault();
+    const q = {};
+    for (const [k, v] of new FormData(e.target)) { if (k === 'model') (q.model ||= []).push(v); else q[k] = v; }
+    searchState.q = q; run();
+  };
   document.getElementById('all').onclick = () => { searchState.q = {}; searchView(); };
   run();
 }

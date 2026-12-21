@@ -187,7 +187,8 @@ function queryVehicles(req, limit = 500) {
   const { model, vin, from, to, status, location, archived } = req.query;
   add('v.archived = ?', archived === '1' ? 1 : 0);
   if (location) add('v.location ILIKE ?', `%${location}%`);
-  if (model) add('v.model_code = ?', model);
+  const models = [].concat(model || []).filter(Boolean); // אפשר לשלוח כמה דגמים: ?model=a&model=b
+  if (models.length) add('v.model_code = ANY(?)', models);
   if (vin) add('v.vin ILIKE ?', `%${vin}%`);
   if (from) add('v.arrival_date >= ?', from);
   if (to) add('v.arrival_date <= ?', to);

@@ -52,3 +52,4 @@ dialog { border:0; border-radius:10px; padding:0; max-width:92vw; } dialog img {
 @media (max-width:600px){ th:nth-child(5), td:nth-child(5){display:none} }
 
 th.sortable { cursor:pointer; user-select:none; } th.sortable:hover { color:var(--ink); }
+.checks { display:flex; flex-wrap:wrap; gap:8px 18px; } label.chk { display:flex; align-items:center; gap:6px; margin:0; color:var(--ink); font-size:15px; cursor:pointer; } label.chk input { width:auto; }
