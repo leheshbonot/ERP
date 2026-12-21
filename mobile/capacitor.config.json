@@ -1,0 +1,14 @@
+{
+  "appId": "com.carinventory.app",
+  "appName": "מלאי רכבים",
+  "webDir": "www",
+  "server": {
+    "url": "https://vehicle-inventory-asaf25.vercel.app",
+    "androidScheme": "https",
+    "errorPath": "error.html"
+  },
+  "android": {
+    "backgroundColor": "#0f1b2d",
+    "appendUserAgent": "CarInventoryApp/1.0.0"
+  }
+}

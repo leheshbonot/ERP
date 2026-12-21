@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">מלאי רכבים</string>
+    <string name="title_activity_main">מלאי רכבים</string>
+    <string name="package_name">com.carinventory.app</string>
+    <string name="custom_url_scheme">com.carinventory.app</string>
+</resources>

@@ -41,6 +41,15 @@ for (const m of ['get', 'post', 'patch', 'delete']) route[m] = (p, ...fns) => ap
 const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s));
 const clean = v => (typeof v === 'string' ? v.trim() : v);
 
+// גרסת האתר (משתנה בכל פריסה) וגרסת ה-APK העדכנית. האפליקציה בנייד משווה מולן כדי להציג "יש עדכון".
+const BUILD = process.env.VERCEL_DEPLOYMENT_ID || process.env.VERCEL_GIT_COMMIT_SHA || String(Date.now());
+const APK_LATEST = process.env.APK_LATEST_VERSION || '1.0.0';
+const APK_URL = process.env.APK_URL || 'https://github.com/leheshbonot/ERP/releases/latest/download/vehicle-inventory.apk';
+route.get('/api/version', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ build: BUILD, apk: { latest: APK_LATEST, url: APK_URL } });
+});
+
 // אתחול המסד (יצירת טבלאות) לפני הבקשה הראשונה
 app.use(A(async (req, res, next) => {
   try { await init(); } catch (e) { console.error(e); return fail(res, 503, 'מסד הנתונים אינו זמין. בדקו את הגדרת DATABASE_URL'); }

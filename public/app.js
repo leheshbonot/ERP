@@ -22,24 +22,58 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function layout(active, inner) {
-  return `<header>
-    <h1>🚗 ניהול מלאי רכבים</h1>
-    <nav>
-      <a data-go="#/search" class="${active === 'search' ? 'active' : ''}">איתור רכב</a>
-      <a data-go="#/new" class="${active === 'new' ? 'active' : ''}">הוספת רכב</a>
-      <a data-go="#/summary" class="${active === 'summary' ? 'active' : ''}">סיכום</a>
-      <a data-go="#/import" class="${active === 'import' ? 'active' : ''}">ייבוא מאקסל</a>
-      ${me.role === 'admin' ? `<a data-go="#/models" class="${active === 'models' ? 'active' : ''}">דגמים</a>` : ''}
-      ${me.role === 'admin' ? `<a data-go="#/users" class="${active === 'users' ? 'active' : ''}">משתמשים</a>` : ''}
-    </nav>
-    <div class="who">${esc(me.name)} <button class="sec small" id="logout">יציאה</button></div>
-  </header><main>${inner}</main>`;
+// ---------- עדכונים ----------
+// האתר נטען מחדש מהשרת בכל פתיחה, ולכן עדכוני קוד מגיעים לנייד בלי APK חדש. כאן בודקים אם השרת התעדכן בזמן שהאפליקציה פתוחה.
+let appBuild = null, webUpdate = false, apkUpdate = null;
+const nativeVer = (navigator.userAgent.match(/CarInventoryApp\/([\d.]+)/) || [])[1] || null; // קיים רק בתוך אפליקציית ה-APK
+const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+function paintDot() { document.querySelectorAll('.upd-dot').forEach(el => (el.hidden = !(webUpdate || apkUpdate))); }
+function toast(msg, ms = 2800) {
+  let t = document.getElementById('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms);
+}
+async function checkUpdates() {
+  const v = await fetch('/api/version', { cache: 'no-store' }).then(r => r.json());
+  if (appBuild === null) appBuild = v.build;
+  webUpdate = v.build !== appBuild;
+  apkUpdate = nativeVer && newer(v.apk.latest, nativeVer) ? v.apk : null;
+  paintDot();
+  return v;
+}
+async function onCheckUpdates() {
+  document.body.classList.remove('menu-open');
+  try {
+    const v = await checkUpdates();
+    if (webUpdate) { toast('יש עדכון חדש. מעדכן…', 1500); setTimeout(() => location.reload(), 600); return; }
+    if (apkUpdate && confirm(`יש גרסה חדשה של האפליקציה (${apkUpdate.latest}). להוריד עכשיו?`)) { window.open(apkUpdate.url, '_blank'); return; }
+    toast(`האפליקציה מעודכנת ✓ (${String(v.build).slice(-6)}${nativeVer ? ' · v' + nativeVer : ''})`);
+  } catch { toast('אין חיבור לשרת, נסו שוב'); }
+}
+setInterval(() => checkUpdates().catch(() => {}), 5 * 60e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdates().catch(() => {}); });
+
+const PAGE_TITLES = { search: 'איתור רכב', new: 'הוספת רכב', summary: 'סיכום', import: 'ייבוא מאקסל', models: 'דגמים', users: 'משתמשים' };
+function layout(active, inner, title) {
+  const items = [['search', 'איתור רכב', '🔍'], ['new', 'הוספת רכב', '➕'], ['summary', 'סיכום', '📊'], ['import', 'ייבוא מאקסל', '📥']];
+  if (me.role === 'admin') items.push(['models', 'דגמים', '🏷️'], ['users', 'משתמשים', '👥']);
+  return `<header class="top"><button id="menuBtn" aria-label="תפריט">☰<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><span class="ttl">${esc(title || PAGE_TITLES[active] || '')}</span></header>
+  <div id="scrim"></div>
+  <aside id="drawer"><div class="dh">🚗 ניהול מלאי רכבים<div class="who">${esc(me.name)}</div></div>
+    <nav>${items.map(([k, t, ic]) => `<a data-go="#/${k === 'search' ? 'search' : k}" class="${active === k ? 'active' : ''}"><span>${ic}</span>${t}</a>`).join('')}</nav>
+    <div class="df"><button class="sec" id="updBtn">🔄 בדוק עדכונים<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><button class="sec" id="logout" style="margin-top:6px">יציאה</button></div></aside>
+  <main>${inner}</main>`;
 }
 function bindNav() {
-  document.querySelectorAll('[data-go]').forEach(a => a.onclick = () => (location.hash = a.dataset.go));
+  const close = () => document.body.classList.remove('menu-open');
+  close();
+  const mb = document.getElementById('menuBtn');
+  if (mb) mb.onclick = () => document.body.classList.toggle('menu-open');
+  const sc = document.getElementById('scrim'); if (sc) sc.onclick = close;
+  document.querySelectorAll('[data-go]').forEach(a => a.onclick = () => { close(); location.hash = a.dataset.go; });
+  const ub = document.getElementById('updBtn'); if (ub) ub.onclick = onCheckUpdates;
   const lo = document.getElementById('logout');
-  if (lo) lo.onclick = async () => { await api('/api/logout', { method: 'POST' }); me = null; location.hash = ''; render(); };
+  if (lo) lo.onclick = async () => { close(); await api('/api/logout', { method: 'POST' }); me = null; location.hash = ''; render(); };
 }
 const showErr = (el, e) => { el.innerHTML = `<div class="err">${esc(e.message)}</div>`; };
 
@@ -89,16 +123,17 @@ async function searchView() {
   const statusOpts = `<option value="">כל הסטטוסים</option>` +
     Object.entries(config.statuses).map(([k, v]) => `<option value="${k}" ${s.q.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
   $app.innerHTML = layout('search', `
-    <div class="card"><h2>איתור רכב</h2>
+    <div class="card"><details class="filters" ${window.innerWidth >= 700 ? "open" : ""}><summary>סינון וחיפוש</summary>
       <div class="tabs">${Object.entries(modes).map(([k, v]) => `<button type="button" data-mode="${k}" class="${s.mode === k ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="sf" class="row">${fields[s.mode]}
-        <div><label>סטטוס</label><select name="status">${statusOpts}</select></div>
-        <div><label>קוד דגם</label><input name="model_text" value="${esc(s.q.model_text || '')}"></div>
-        <div><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
-        <label style="display:flex;gap:6px;align-items:center;margin:0 0 10px"><input type="checkbox" name="archived" value="1" style="width:auto" ${s.q.archived ? 'checked' : ''}> ארכיון</label>
-        <button>חיפוש</button><button type="button" class="sec" id="all">הצג הכל</button>
-        <a class="btn sec" id="exp" style="background:#e8edf3;color:#1c2733">ייצוא לאקסל</a></form></div>
-    <div class="card" id="results">טוען…</div>`);
+        <div style="min-width:120px;flex:1"><label>סטטוס</label><select name="status">${statusOpts}</select></div>
+        <div style="min-width:120px;flex:1"><label>קוד דגם</label><input name="model_text" value="${esc(s.q.model_text || '')}"></div>
+        <div style="min-width:120px;flex:1"><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
+        <label class="chk" style="margin-bottom:9px"><input type="checkbox" name="archived" value="1" ${s.q.archived ? 'checked' : ''}> ארכיון</label>
+        <div class="row" style="width:100%"><button>חיפוש</button><button type="button" class="sec" id="all">הצג הכל</button>
+        <a class="btn sec" id="exp">ייצוא לאקסל</a></div></form></details></div>
+    <div class="card" id="results">טוען…</div>
+    <button class="fab" id="fab" aria-label="הוספת רכב">+</button>`);
   bindNav();
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { searchState = { mode: b.dataset.mode, q: {}, sort: searchState.sort }; searchView(); });
   const run = async () => {
@@ -120,21 +155,29 @@ async function searchView() {
           return so.dir === 'desc' ? -c : c;
         });
       };
+      const setSort = (k, dir) => { searchState.sort = k ? { key: k, dir } : null; draw(); };
       const draw = () => {
         if (!rows.length) { box.innerHTML = '<div class="muted">לא נמצאו רכבים</div>'; return; }
-        const so = searchState.sort;
-        box.innerHTML = `<div class="muted" style="margin-bottom:8px">נמצאו ${rows.length} רכבים · לחצו על כותרת למיון</div>
-          <table><thead><tr>${COLS.map(([k, t]) => `<th class="sortable" data-sort="${k}">${t}${so && so.key === k ? (so.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>
-          ${sorted().map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td><td>${esc(v.model_text || '—')}</td><td>${esc(v.color || '—')}</td>
+        const so = searchState.sort, list = sorted();
+        box.innerHTML = `<div class="muted" style="margin-bottom:6px">נמצאו ${rows.length} רכבים</div>
+          <div class="sortbar"><select id="sortSel"><option value="">מיון: ברירת מחדל</option>${COLS.map(([k, t]) => `<option value="${k}" ${so && so.key === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+            <button class="sec" id="sortDir">${so && so.dir === 'desc' ? '▼ יורד' : '▲ עולה'}</button></div>
+          <div class="tbl"><table><thead><tr>${COLS.map(([k, t]) => `<th class="sortable" data-sort="${k}">${t}${so && so.key === k ? (so.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>
+          ${list.map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td><td>${esc(v.model_text || '—')}</td><td>${esc(v.color || '—')}</td>
             <td>${statusBadge(v.status)} ${v.open_issues ? `<div class="warn">⚠ ${v.open_issues} תקלות פתוחות</div>` : ''}</td>
             <td>${fmtDate(v.arrival_date)}</td><td>${esc(v.location || '—')}</td><td class="muted">${esc(v.updated_by_name)}<br>${fmtTs(v.updated_at)}</td></tr>`).join('')}
-          </tbody></table>`;
-        box.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => (location.hash = '#/vehicle/' + tr.dataset.id));
+          </tbody></table></div>
+          <div class="cards">${list.map(v => `<div class="vcard" data-id="${v.id}">
+            <div class="r1"><b dir="ltr">${esc(v.vin)}</b>${statusBadge(v.status)}</div>
+            <div class="r2">${[v.model_code, v.model_text, v.color].filter(Boolean).map(esc).join(' · ')}</div>
+            <div class="r3 muted">${[v.location && '📍 ' + esc(v.location), v.arrival_date && '📅 ' + fmtDate(v.arrival_date)].filter(Boolean).join('  ')}${v.open_issues ? ` <span class="warn">⚠ ${v.open_issues}</span>` : ''}</div></div>`).join('')}</div>`;
+        box.querySelectorAll('[data-id]').forEach(el => el.onclick = () => (location.hash = '#/vehicle/' + el.dataset.id));
         box.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
           const k = th.dataset.sort, cur = searchState.sort;
-          searchState.sort = cur && cur.key === k ? (cur.dir === 'asc' ? { key: k, dir: 'desc' } : null) : { key: k, dir: 'asc' };
-          draw();
+          if (cur && cur.key === k) setSort(cur.dir === 'asc' ? k : null, 'desc'); else setSort(k, 'asc');
         });
+        box.querySelector('#sortSel').onchange = e => setSort(e.target.value, so ? so.dir : 'asc');
+        box.querySelector('#sortDir').onclick = () => so && setSort(so.key, so.dir === 'asc' ? 'desc' : 'asc');
       };
       draw();
     } catch (e) { showErr(box, e); }
@@ -144,8 +187,10 @@ async function searchView() {
     const q = {};
     for (const [k, v] of new FormData(e.target)) { if (k === 'model') (q.model ||= []).push(v); else q[k] = v; }
     searchState.q = q; run();
+    if (window.innerWidth < 700) document.querySelector('details.filters').open = false; // חוסך מקום במסך קטן
   };
   document.getElementById('all').onclick = () => { searchState.q = {}; searchView(); };
+  document.getElementById('fab').onclick = () => (location.hash = '#/new');
   run();
 }
 
@@ -170,7 +215,7 @@ function vehicleForm(v = {}) {
 
 async function newView() {
   try { await loadModels(); } catch {}
-  $app.innerHTML = layout('new', `<div class="card"><h2>הוספת רכב</h2><div id="msg"></div>
+  $app.innerHTML = layout('new', `<div class="card"><div id="msg"></div>
     <form id="f">${vehicleForm({ arrival_date: new Date().toISOString().slice(0, 10) })}
       <label style="margin-top:14px">תמונות (לא חובה, אפשר לבחור כמה)</label>
       <input type="file" name="photos" accept="image/*" multiple>
@@ -239,7 +284,7 @@ async function vehicleView(id) {
     <div class="muted">נפתחה ע"י ${esc(i.created_by_name)} · ${fmtTs(i.created_at)}${i.resolved ? ` · טופלה ע"י ${esc(i.resolved_by_name)} · ${fmtTs(i.resolved_at)}` : ''}</div></div>
     <button class="small ${i.resolved ? 'sec' : ''}" data-issue="${i.id}" data-res="${i.resolved ? 0 : 1}">${i.resolved ? 'פתח מחדש' : 'סמן כטופלה'}</button></div>`;
   $app.innerHTML = layout('search', `
-    <p><a href="#/search" class="muted">→ חזרה לחיפוש</a></p>
+    <p style="margin:0 0 8px"><a href="#/search" class="muted">→ חזרה לחיפוש</a></p>
     <div class="card"><div class="row" style="justify-content:space-between;align-items:center">
       <h2 style="margin:0" dir="ltr">${esc(v.vin)}</h2>${statusBadge(v.status)}</div>
       <div class="muted" style="margin-top:6px">נוצר ע"י <b>${esc(v.created_by_name)}</b> · ${fmtTs(v.created_at)} &nbsp;|&nbsp; עודכן לאחרונה ע"י <b>${esc(v.updated_by_name)}</b> · ${fmtTs(v.updated_at)}</div>
@@ -256,7 +301,7 @@ async function vehicleView(id) {
       <form id="pf" class="row" style="margin-top:12px"><div><input type="file" name="photos" accept="image/*" multiple required></div><button>העלאה</button></form></div>
     <div class="card"><h3>היסטוריית שינויים</h3><div class="hist-wrap"><ul class="history">
       ${v.history.map(h => `<li><b>${esc(h.user_name)}</b> ${describeChange(h)}<div class="muted">${fmtTs(h.at)}</div></li>`).join('')}</ul></div></div>
-    <dialog id="dlg"><img id="big" alt=""></dialog>`);
+    <dialog id="dlg"><img id="big" alt=""></dialog>`, 'כרטיס רכב');
   bindNav();
   const reload = () => vehicleView(id);
   document.getElementById('f').onsubmit = async e => {
@@ -310,7 +355,7 @@ async function summaryView() {
 
 // ---------- ייבוא ----------
 function importView() {
-  $app.innerHTML = layout('import', `<div class="card"><h2>ייבוא רכבים מאקסל</h2>
+  $app.innerHTML = layout('import', `<div class="card">
     <p class="muted">קובץ xlsx עם כותרות בשורה הראשונה. חובה: "מספר שלדה" ו"דגם" (מהרשימה). "קוד דגם" הוא שדה חופשי. שלדות שכבר קיימות מדולגות. <a href="/api/import-template.xlsx">הורדת תבנית</a></p>
     <div id="msg"></div><form id="f" class="row"><div><input type="file" name="file" accept=".xlsx" required></div>
     <button data-dry="1" class="sec">בדיקה בלבד</button><button data-dry="0">ייבוא</button></form></div>`);
@@ -393,5 +438,6 @@ window.addEventListener('hashchange', render);
 (async () => {
   config = await fetch('/api/config').then(r => r.json());
   try { me = await api('/api/me'); } catch { me = null; }
+  checkUpdates().catch(() => {});
   render();
 })();

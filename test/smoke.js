@@ -30,6 +30,8 @@ async function client(email, password) {
     for (let i = 0; i < 50 && !out.includes('localhost'); i++) await new Promise(r => setTimeout(r, 100));
     const pw = n => out.split('\n').find(l => l.includes(n)).split('סיסמה: ')[1].trim();
 
+    const ver = await fetch(base + '/api/version').then(r => r.json());
+    assert.ok(ver.build && ver.apk.latest && ver.apk.url, 'גרסה זמינה גם בלי התחברות');
     const anon = await client();
     assert.strictEqual((await anon('GET', '/api/vehicles')).status, 401, 'חייבים התחברות');
     assert.strictEqual((await anon('POST', '/api/login', { email: 'user1@example.com', password: 'wrong' })).status, 401);
