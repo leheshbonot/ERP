@@ -48,3 +48,6 @@ docker run -p 3000:3000 -v inventory-data:/data -e BASE_URL=https://your.domain 
 ## משתני סביבה
 `PORT`, `BASE_URL`, `DATA_DIR` (ברירת מחדל `./data`: מסד הנתונים והתמונות), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
 **גיבוי:** ב-Neon יש גיבויים מובנים; מקומית מספיק להעתיק את `DATA_DIR`.
+
+## עבודה עם גיט
+הענף הראשי הוא `main`. דחיפה אליו מפעילה פריסת Production אוטומטית ב-Vercel.
