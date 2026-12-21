@@ -9,6 +9,6 @@
   },
   "android": {
     "backgroundColor": "#0f1b2d",
-    "appendUserAgent": "CarInventoryApp/1.0.1"
+    "appendUserAgent": "CarInventoryApp/1.0.2"
   }
 }
