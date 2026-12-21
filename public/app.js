@@ -222,15 +222,15 @@ async function newView() {
   try { await loadModels(); } catch {}
   $app.innerHTML = layout('new', `<div class="card"><div id="msg"></div>
     <form id="f">${vehicleForm({ arrival_date: new Date().toISOString().slice(0, 10) })}
-      <label style="margin-top:14px">תמונות (לא חובה, אפשר לבחור כמה)</label>
-      <input type="file" name="photos" accept="image/*" multiple>
-      <button style="margin-top:14px">שמירה</button></form></div>`);
+      <label style="margin-top:14px">תמונות (לא חובה)</label>${photoPickerHtml()}
+      <button class="save" style="margin-top:14px">שמירה</button></form></div>`);
   bindNav();
+  const picker = initPhotoPicker(document.getElementById('f'));
   document.getElementById('f').onsubmit = async e => {
     e.preventDefault();
-    const form = e.target, btn = form.querySelector('button:last-of-type');
-    const files = [...form.photos.files];
-    const body = Object.fromEntries([...new FormData(form)].filter(([k]) => k !== 'photos'));
+    const form = e.target, btn = form.querySelector('button.save');
+    const files = picker.files();
+    const body = Object.fromEntries(new FormData(form));
     btn.disabled = true; btn.textContent = 'שומר…';
     let r;
     try { r = await api('/api/vehicles', { method: 'POST', body }); }
@@ -274,6 +274,33 @@ async function shrinkImage(file, max = 1600) {
   } catch { return file; }
 }
 
+// בחירת תמונות: צילום ישיר מהמצלמה או מהגלריה. התמונות מצטברות ברשימה עם תצוגה מקדימה עד ההעלאה.
+function photoPickerHtml() {
+  return `<div class="pp"><div class="row">
+    <button type="button" class="sec" data-pp="cam">📷 צילום</button><button type="button" class="sec" data-pp="gal">🖼️ מהגלריה</button></div>
+    <input type="file" accept="image/*" capture="environment" hidden data-pp-in="cam">
+    <input type="file" accept="image/*" multiple hidden data-pp-in="gal">
+    <div class="photos pp-prev"></div></div>`;
+}
+function initPhotoPicker(root, onChange) {
+  const files = [], prev = root.querySelector('.pp-prev');
+  const draw = () => {
+    prev.querySelectorAll('img').forEach(i => URL.revokeObjectURL(i.src));
+    prev.innerHTML = '';
+    files.forEach((f, i) => {
+      const fig = document.createElement('figure');
+      const img = document.createElement('img'); img.src = URL.createObjectURL(f); img.alt = '';
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'danger small'; x.textContent = '✕';
+      x.onclick = () => { files.splice(i, 1); draw(); };
+      fig.append(img, x); prev.appendChild(fig);
+    });
+    if (onChange) onChange(files.length);
+  };
+  root.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => root.querySelector(`[data-pp-in="${b.dataset.pp}"]`).click());
+  root.querySelectorAll('[data-pp-in]').forEach(inp => inp.onchange = () => { files.push(...inp.files); inp.value = ''; draw(); });
+  return { files: () => [...files] };
+}
+
 async function uploadPhotos(id, files) {
   const fd = new FormData();
   for (const f of files) { const b = await shrinkImage(f); fd.append('photos', b, f.name.replace(/\.\w+$/, '') + (b.type === 'image/jpeg' ? '.jpg' : '')); }
@@ -303,7 +330,7 @@ async function vehicleView(id) {
     <div class="card"><h3>תמונות (${v.photos.length})</h3>
       <div class="photos">${v.photos.map(p => `<figure><img src="/api/photos/${p.id}/file" data-full="/api/photos/${p.id}/file" alt="">
         <figcaption>${esc(p.uploaded_by_name)} · ${fmtTs(p.uploaded_at)}</figcaption><button class="danger small" data-photo="${p.id}">✕</button></figure>`).join('')}</div>
-      <form id="pf" class="row" style="margin-top:12px"><div><input type="file" name="photos" accept="image/*" multiple required></div><button>העלאה</button></form></div>
+      <form id="pf" style="margin-top:10px">${photoPickerHtml()}<button class="save" id="pfSave" style="margin-top:10px" disabled>העלאה</button></form></div>
     <div class="card"><h3>היסטוריית שינויים</h3><div class="hist-wrap"><ul class="history">
       ${v.history.map(h => `<li><b>${esc(h.user_name)}</b> ${describeChange(h)}<div class="muted">${fmtTs(h.at)}</div></li>`).join('')}</ul></div></div>
     <dialog id="dlg"><img id="big" alt=""></dialog>`, 'כרטיס רכב');
@@ -320,12 +347,13 @@ async function vehicleView(id) {
     e.preventDefault();
     try { await api(`/api/vehicles/${id}/issues`, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); reload(); } catch (err) { alert(err.message); }
   };
+  const pfSave = document.getElementById('pfSave');
+  const pfPicker = initPhotoPicker(document.getElementById('pf'), n => { pfSave.disabled = !n; pfSave.textContent = n ? `העלאה (${n})` : 'העלאה'; });
   document.getElementById('pf').onsubmit = async e => {
     e.preventDefault();
-    const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'מעלה…';
-    try {
-      await uploadPhotos(id, e.target.photos.files); reload();
-    } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'העלאה'; }
+    pfSave.disabled = true; pfSave.textContent = 'מעלה…';
+    try { await uploadPhotos(id, pfPicker.files()); reload(); }
+    catch (err) { alert(err.message); pfSave.disabled = false; pfSave.textContent = 'העלאה'; }
   };
   document.querySelectorAll('[data-issue]').forEach(b => b.onclick = async () => {
     try { await api('/api/issues/' + b.dataset.issue, { method: 'PATCH', body: { resolved: b.dataset.res === '1' } }); reload(); } catch (err) { alert(err.message); }
