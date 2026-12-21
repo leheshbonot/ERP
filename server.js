@@ -368,6 +368,22 @@ route.post('/api/vehicles/:id/archive', requireAuth, requirePerm('archive'), asy
   res.json({ changed: 1 });
 });
 
+// מחיקה לצמיתות (מנהל מערכת בלבד): מוחקת את הרכב ואת כל התקלות, התמונות וההיסטוריה שלו.
+// נשארת רשומת מחיקה ביומן (מי מחק, מתי ופרטי הרכב), כדי שתהיה אחריות גם אחרי המחיקה.
+route.delete('/api/vehicles/:id', requireAuth, requireAdmin, async (req, res) => {
+  const v = await one(`SELECT v.*, cu.name AS created_by_name FROM vehicles v JOIN users cu ON cu.id = v.created_by WHERE v.id = $1`, [parseInt(req.params.id, 10) || 0]);
+  if (!v) return fail(res, 404, 'רכב לא נמצא');
+  const summary = `דגם: ${v.model_code}; סטטוס: ${STATUSES[v.status] || v.status}; נוצר ע"י ${v.created_by_name} ב-${v.created_at}`;
+  await tx(async q => {
+    await q('DELETE FROM audit_log WHERE vehicle_id = $1', [v.id]);
+    await q('DELETE FROM photos WHERE vehicle_id = $1', [v.id]);
+    await q('DELETE FROM issues WHERE vehicle_id = $1', [v.id]);
+    await q('DELETE FROM vehicles WHERE id = $1', [v.id]);
+    await audit(q, null, req.user.id, 'vehicle_delete', v.vin, summary, null);
+  });
+  res.json({ ok: true });
+});
+
 // סיכום ודוחות
 route.get('/api/summary', requireAuth, async (req, res) => {
   const [byStatus, byModel, sales, openIssues] = await Promise.all([

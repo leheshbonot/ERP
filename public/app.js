@@ -360,6 +360,7 @@ async function vehicleView(id) {
       <div class="muted" style="margin-top:6px">נוצר ע"י <b>${esc(v.created_by_name)}</b> · ${fmtTs(v.created_at)} &nbsp;|&nbsp; עודכן לאחרונה ע"י <b>${esc(v.updated_by_name)}</b> · ${fmtTs(v.updated_at)}</div>
       ${v.archived ? '<p class="warn">הרכב בארכיון</p>' : ''}
       ${can('archive') ? `<button class="sec small" id="arch">${v.archived ? 'שחזור מהארכיון' : 'העברה לארכיון'}</button>` : ''}
+      ${me.role === 'admin' ? `<button class="danger small" id="del" style="margin-inline-start:6px">מחיקת רכב</button>` : ''}
       ${v.video_url ? `<p><a href="${esc(v.video_url)}" target="_blank" rel="noopener noreferrer">▶ צפייה בסרטון</a></p>` : ''}</div>
     <div class="card"><h3>פרטי רכב</h3><div id="msg"></div><form id="f"><fieldset class="plain" ${can('edit') ? '' : 'disabled'}>${vehicleForm(v)}</fieldset>${can('edit') ? '<button style="margin-top:14px">שמירת שינויים</button>' : '<p class="muted" style="margin:10px 0 0">צפייה בלבד: אין לך הרשאה לערוך</p>'}</form></div>
     <div class="card"><h3>תקלות לטיפול (${open.length})</h3>${open.map(issueRow).join('') || '<div class="muted">אין תקלות פתוחות</div>'}
@@ -379,6 +380,12 @@ async function vehicleView(id) {
     if (!can('edit')) return;
     try { await api('/api/vehicles/' + id, { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); reload(); }
     catch (err) { showErr(document.getElementById('msg'), err); window.scrollTo(0, 0); }
+  };
+  const db = document.getElementById('del');
+  if (db) db.onclick = async () => {
+    if (!confirm(`למחוק לצמיתות את הרכב ${v.vin}?\n\nיימחקו גם כל התקלות, התמונות וההיסטוריה שלו, ואי אפשר לשחזר.\nאם רק רוצים להסתיר אותו, העבר לארכיון במקום.`)) return;
+    try { await api('/api/vehicles/' + id, { method: 'DELETE' }); location.hash = '#/search'; toast('הרכב נמחק'); }
+    catch (err) { alert(err.message); }
   };
   const ab = document.getElementById('arch');
   if (ab) ab.onclick = async () => { try { await api(`/api/vehicles/${id}/archive`, { method: 'POST', body: { archived: !v.archived } }); reload(); } catch (err) { alert(err.message); } };
