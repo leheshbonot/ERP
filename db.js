@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
   id SERIAL PRIMARY KEY,
   vin TEXT NOT NULL UNIQUE,
   model_code TEXT NOT NULL,
+  model_text TEXT,
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'unloaded',
   arrival_date TEXT,
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
   updated_by INTEGER NOT NULL REFERENCES users(id),
   updated_at TEXT NOT NULL DEFAULT (${NOW})
 );
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS model_text TEXT;
 CREATE INDEX IF NOT EXISTS idx_vehicles_model ON vehicles(model_code);
 CREATE INDEX IF NOT EXISTS idx_vehicles_arrival ON vehicles(arrival_date);
 CREATE TABLE IF NOT EXISTS issues (

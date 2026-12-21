@@ -9,7 +9,7 @@ const fmtTs = t => { // SQLite שומר UTC
   return d.toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
 };
 const statusBadge = s => `<span class="badge s-${esc(s)}">${esc(config.statuses[s] || s)}</span>`;
-const FIELD = { location: 'מיקום', color: 'צבע', customer_name: 'לקוח', sale_price: 'מחיר מכירה', sold_date: 'תאריך מכירה', vin: 'מספר שלדה', model_code: 'קוד דגם', description: 'תיאור/הערות', status: 'סטטוס', arrival_date: 'תאריך הגעה', assembly_date: 'תאריך הרכבה', video_url: 'קישור לסרטון' };
+const FIELD = { location: 'מיקום', color: 'צבע', customer_name: 'לקוח', sale_price: 'מחיר מכירה', sold_date: 'תאריך מכירה', vin: 'מספר שלדה', model_code: 'דגם', model_text: 'קוד דגם', description: 'תיאור/הערות', status: 'סטטוס', arrival_date: 'תאריך הגעה', assembly_date: 'תאריך הרכבה', video_url: 'קישור לסרטון' };
 
 async function api(url, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };
@@ -93,6 +93,7 @@ async function searchView() {
       <div class="tabs">${Object.entries(modes).map(([k, v]) => `<button type="button" data-mode="${k}" class="${s.mode === k ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="sf" class="row">${fields[s.mode]}
         <div><label>סטטוס</label><select name="status">${statusOpts}</select></div>
+        <div><label>קוד דגם</label><input name="model_text" value="${esc(s.q.model_text || '')}"></div>
         <div><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
         <label style="display:flex;gap:6px;align-items:center;margin:0 0 10px"><input type="checkbox" name="archived" value="1" style="width:auto" ${s.q.archived ? 'checked' : ''}> ארכיון</label>
         <button>חיפוש</button><button type="button" class="sec" id="all">הצג הכל</button>
@@ -107,7 +108,7 @@ async function searchView() {
     document.getElementById('exp').href = '/api/export.xlsx?' + params;
     try {
       const rows = await api('/api/vehicles?' + params);
-      const COLS = [['vin', 'מספר שלדה'], ['model_code', 'דגם'], ['color', 'צבע'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'], ['location', 'מיקום'], ['updated_at', 'עודכן']];
+      const COLS = [['vin', 'מספר שלדה'], ['model_code', 'דגם'], ['model_text', 'קוד דגם'], ['color', 'צבע'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'], ['location', 'מיקום'], ['updated_at', 'עודכן']];
       const statusOrder = Object.keys(config.statuses);
       const sorted = () => {
         const so = searchState.sort; if (!so) return rows;
@@ -124,7 +125,7 @@ async function searchView() {
         const so = searchState.sort;
         box.innerHTML = `<div class="muted" style="margin-bottom:8px">נמצאו ${rows.length} רכבים · לחצו על כותרת למיון</div>
           <table><thead><tr>${COLS.map(([k, t]) => `<th class="sortable" data-sort="${k}">${t}${so && so.key === k ? (so.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>
-          ${sorted().map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td><td>${esc(v.color || '—')}</td>
+          ${sorted().map(v => `<tr class="click" data-id="${v.id}"><td dir="ltr" style="text-align:right">${esc(v.vin)}</td><td>${esc(v.model_code)}</td><td>${esc(v.model_text || '—')}</td><td>${esc(v.color || '—')}</td>
             <td>${statusBadge(v.status)} ${v.open_issues ? `<div class="warn">⚠ ${v.open_issues} תקלות פתוחות</div>` : ''}</td>
             <td>${fmtDate(v.arrival_date)}</td><td>${esc(v.location || '—')}</td><td class="muted">${esc(v.updated_by_name)}<br>${fmtTs(v.updated_at)}</td></tr>`).join('')}
           </tbody></table>`;
@@ -154,6 +155,7 @@ function vehicleForm(v = {}) {
   return `<div class="grid">
     <div><label>מספר שלדה *</label><input name="vin" required dir="ltr" value="${esc(v.vin)}"></div>
     <div><label>דגם *</label><select name="model_code" required>${modelOptions(v.model_code, 'בחרו דגם…')}</select></div>
+    <div><label>קוד דגם</label><input name="model_text" maxlength="100" value="${esc(v.model_text)}"></div>
     <div><label>סטטוס</label><select name="status">${st}</select></div>
     <div><label>תאריך הגעה</label><input type="date" name="arrival_date" value="${esc(v.arrival_date)}"></div>
     <div><label>תאריך הרכבה</label><input type="date" name="assembly_date" value="${esc(v.assembly_date)}"></div>
@@ -309,7 +311,7 @@ async function summaryView() {
 // ---------- ייבוא ----------
 function importView() {
   $app.innerHTML = layout('import', `<div class="card"><h2>ייבוא רכבים מאקסל</h2>
-    <p class="muted">קובץ xlsx עם כותרות בשורה הראשונה. חובה: "מספר שלדה" ו"קוד דגם". שלדות שכבר קיימות מדולגות. <a href="/api/import-template.xlsx">הורדת תבנית</a></p>
+    <p class="muted">קובץ xlsx עם כותרות בשורה הראשונה. חובה: "מספר שלדה" ו"דגם" (מהרשימה). "קוד דגם" הוא שדה חופשי. שלדות שכבר קיימות מדולגות. <a href="/api/import-template.xlsx">הורדת תבנית</a></p>
     <div id="msg"></div><form id="f" class="row"><div><input type="file" name="file" accept=".xlsx" required></div>
     <button data-dry="1" class="sec">בדיקה בלבד</button><button data-dry="0">ייבוא</button></form></div>`);
   bindNav();

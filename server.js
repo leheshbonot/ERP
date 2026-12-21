@@ -184,11 +184,12 @@ const VEHICLE_SELECT = `
 function queryVehicles(req, limit = 500) {
   const where = [], args = [];
   const add = (cond, val) => { args.push(val); where.push(cond.replace('?', '$' + args.length)); };
-  const { model, vin, from, to, status, location, archived } = req.query;
+  const { model, model_text, vin, from, to, status, location, archived } = req.query;
   add('v.archived = ?', archived === '1' ? 1 : 0);
   if (location) add('v.location ILIKE ?', `%${location}%`);
   const models = [].concat(model || []).filter(Boolean); // אפשר לשלוח כמה דגמים: ?model=a&model=b
   if (models.length) add('v.model_code = ANY(?)', models);
+  if (model_text) add('v.model_text ILIKE ?', `%${model_text}%`);
   if (vin) add('v.vin ILIKE ?', `%${vin}%`);
   if (from) add('v.arrival_date >= ?', from);
   if (to) add('v.arrival_date <= ?', to);
@@ -224,14 +225,14 @@ async function assertModel(q, name, current = null) {
 function validateVehicle(b, partial = false) {
   const out = {};
   const need = (k, label) => { if (!partial && !clean(b[k])) throw new Error(`חסר ${label}`); };
-  need('vin', 'מספר שלדה'); need('model_code', 'קוד דגם');
+  need('vin', 'מספר שלדה'); need('model_code', 'דגם');
   if (b.vin !== undefined) {
     out.vin = clean(b.vin).toUpperCase();
     if (!/^[A-Z0-9\-]{5,30}$/.test(out.vin)) throw new Error('מספר שלדה חייב להיות 5-30 תווים (אותיות, ספרות ומקף)');
   }
   if (b.model_code !== undefined) {
     out.model_code = clean(b.model_code);
-    if (!out.model_code || out.model_code.length > 50) throw new Error('קוד דגם לא תקין');
+    if (!out.model_code || out.model_code.length > 50) throw new Error('דגם לא תקין');
   }
   if (b.description !== undefined) out.description = String(b.description).slice(0, 5000);
   if (b.status !== undefined) {
@@ -245,7 +246,7 @@ function validateVehicle(b, partial = false) {
       out[k] = v;
     }
   }
-  for (const k of ['location', 'color', 'customer_name']) {
+  for (const k of ['location', 'color', 'customer_name', 'model_text']) {
     if (b[k] !== undefined) out[k] = (clean(b[k]) || '').slice(0, 100) || null;
   }
   if (b.sold_date !== undefined) {
@@ -267,10 +268,10 @@ function validateVehicle(b, partial = false) {
 }
 
 async function insertVehicle(q, d, userId) {
-  const r = await q(`INSERT INTO vehicles (vin, model_code, description, status, arrival_date, assembly_date, video_url,
-    location, color, customer_name, sale_price, sold_date, created_by, updated_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
+  const r = await q(`INSERT INTO vehicles (vin, model_code, model_text, description, status, arrival_date, assembly_date, video_url,
+    location, color, customer_name, sale_price, sold_date, created_by, updated_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)
     RETURNING id`,
-    [d.vin, d.model_code, d.description || '', d.status || 'unloaded', d.arrival_date || null, d.assembly_date || null,
+    [d.vin, d.model_code, d.model_text || null, d.description || '', d.status || 'unloaded', d.arrival_date || null, d.assembly_date || null,
       d.video_url || null, d.location || null, d.color || null, d.customer_name || null, d.sale_price ?? null,
       d.sold_date || null, userId]);
   return r.rows[0].id;
@@ -354,7 +355,7 @@ route.get('/api/summary', requireAuth, async (req, res) => {
 
 // ייצוא לאקסל (לפי אותם מסננים של החיפוש)
 const COLS = [
-  ['vin', 'מספר שלדה'], ['model_code', 'קוד דגם'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'],
+  ['vin', 'מספר שלדה'], ['model_code', 'דגם'], ['model_text', 'קוד דגם'], ['status', 'סטטוס'], ['arrival_date', 'תאריך הגעה'],
   ['assembly_date', 'תאריך הרכבה'], ['location', 'מיקום'], ['color', 'צבע'], ['description', 'הערות'],
   ['video_url', 'קישור לסרטון'], ['customer_name', 'לקוח'], ['sale_price', 'מחיר מכירה'], ['sold_date', 'תאריך מכירה'],
 ];
@@ -406,7 +407,7 @@ route.post('/api/import', requireAuth, (req, res, next) => {
   const colKey = {};
   ws.getRow(1).eachCell((c, n) => { const t = cellText(c.value); const k = byLabel[t] || (COLS.some(([kk]) => kk === t) ? t : null); if (k) colKey[n] = k; });
   if (!Object.values(colKey).includes('vin') || !Object.values(colKey).includes('model_code'))
-    return fail(res, 400, 'בשורה הראשונה חייבות להיות עמודות "מספר שלדה" ו"קוד דגם". אפשר להוריד תבנית');
+    return fail(res, 400, 'בשורה הראשונה חייבות להיות עמודות "מספר שלדה" ו"דגם". אפשר להוריד תבנית');
   const dry = req.query.dry === '1';
   const rows = [];
   ws.eachRow((row, rn) => {

@@ -78,6 +78,10 @@ async function client(email, password) {
     const nu = await admin('POST', '/api/users', { email: 'new@example.com', name: 'חדש' });
     assert.strictEqual(nu.status, 201);
     await admin('PATCH', `/api/users/${nu.body.id}`, { active: false });
+    // --- קוד דגם (טקסט חופשי) ---
+    assert.strictEqual((await u1('PATCH', `/api/vehicles/${id}`, { model_text: 'ABC-123 / v2' })).status, 200);
+    assert.strictEqual((await u1('GET', '/api/vehicles?model_text=abc-1')).body.length, 1, 'חיפוש חלקי בקוד דגם');
+    assert.strictEqual((await u1('GET', `/api/vehicles/${id}`)).body.model_text, 'ABC-123 / v2');
     // --- דגמים מרשימה ---
     const ml = (await u1('GET', '/api/models')).body;
     assert.strictEqual(ml.length, 9); assert.ok(ml.includes('4/4'));
@@ -107,8 +111,8 @@ async function client(email, password) {
 
     const ExcelJS = require('exceljs');
     const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('x');
-    ws.addRow(['מספר שלדה', 'קוד דגם', 'סטטוס', 'תאריך הגעה']);
-    ws.addRow(['IMP0001', 'ארגז', 'בהרכבה', new Date('2026-11-05')]);
+    ws.addRow(['מספר שלדה', 'דגם', 'סטטוס', 'תאריך הגעה', 'קוד דגם']);
+    ws.addRow(['IMP0001', 'ארגז', 'בהרכבה', new Date('2026-11-05'), 'XY-77']);
     ws.addRow(['NEW111', 'ארגז', '', '']);          // קיים כבר
     ws.addRow(['IMP0002', 'ארגז', 'לא קיים', '']);  // סטטוס שגוי
     const buf = await wb.xlsx.writeBuffer();
@@ -118,7 +122,7 @@ async function client(email, password) {
     assert.strictEqual((await u1('GET', '/api/vehicles?vin=IMP')).body.length, 0, 'בדיקה לא שומרת');
     await u1('POST', '/api/import', mk());
     const imp = (await u1('GET', '/api/vehicles?vin=IMP')).body;
-    assert.strictEqual(imp.length, 1); assert.strictEqual(imp[0].status, 'assembling'); assert.strictEqual(imp[0].arrival_date, '2026-11-05');
+    assert.strictEqual(imp.length, 1); assert.strictEqual(imp[0].status, 'assembling'); assert.strictEqual(imp[0].arrival_date, '2026-11-05'); assert.strictEqual(imp[0].model_text, 'XY-77');
     console.log('כל הבדיקות עברו ✔');
   } catch (e) { console.error('נכשל:', e); process.exitCode = 1; }
   finally { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
