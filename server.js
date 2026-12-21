@@ -43,7 +43,7 @@ const clean = v => (typeof v === 'string' ? v.trim() : v);
 
 // גרסת האתר (משתנה בכל פריסה) וגרסת ה-APK העדכנית. האפליקציה בנייד משווה מולן כדי להציג "יש עדכון".
 const BUILD = process.env.VERCEL_DEPLOYMENT_ID || process.env.VERCEL_GIT_COMMIT_SHA || String(Date.now());
-const APK_LATEST = process.env.APK_LATEST_VERSION || '1.0.0';
+const APK_LATEST = process.env.APK_LATEST_VERSION || '1.0.1';
 const APK_URL = process.env.APK_URL || 'https://github.com/leheshbonot/ERP/releases/latest/download/vehicle-inventory.apk';
 route.get('/api/version', (req, res) => {
   res.set('Cache-Control', 'no-store');
