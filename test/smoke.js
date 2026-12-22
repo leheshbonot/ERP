@@ -89,6 +89,16 @@ async function client(email, password) {
     assert.strictEqual((await u1('PATCH', `/api/vehicles/${id}`, { model_text: 'ABC-123 / v2' })).status, 200);
     assert.strictEqual((await u1('GET', '/api/vehicles?model_text=abc-1')).body.length, 1, 'חיפוש חלקי בקוד דגם');
     assert.strictEqual((await u1('GET', `/api/vehicles/${id}`)).body.model_text, 'ABC-123 / v2');
+    // --- חיפוש חופשי ---
+    const qn = async q => (await u1('GET', '/api/vehicles?q=' + encodeURIComponent(q))).body.length;
+    assert.strictEqual(await qn('abc-123'), 1, 'קוד דגם');
+    assert.strictEqual(await qn('bc1234'), 1, 'חלק משלדה');
+    assert.strictEqual(await qn('ABC-123 12345'), 1, 'שתי מילים: שתיהן חייבות להופיע');
+    assert.strictEqual(await qn('ABC-123 99999'), 0, 'מילה שאינה קיימת');
+    assert.strictEqual(await qn('נמכר'), 1, 'תווית סטטוס');
+    assert.strictEqual(await qn('%'), 0, 'תו מיוחד לא מתפרש כתו כללי');
+    assert.strictEqual(await qn("'; DROP TABLE vehicles;--"), 0, 'הזרקה');
+    assert.strictEqual(await qn(''), (await u1('GET', '/api/vehicles')).body.length, 'ריק = הכל');
     // --- דגמים מרשימה ---
     const ml = (await u1('GET', '/api/models')).body;
     assert.strictEqual(ml.length, 9); assert.ok(ml.includes('4/4'));

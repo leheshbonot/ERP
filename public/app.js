@@ -165,7 +165,8 @@ async function searchView() {
   const statusOpts = `<option value="">כל הסטטוסים</option>` +
     Object.entries(config.statuses).map(([k, v]) => `<option value="${k}" ${s.q.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
   $app.innerHTML = layout('search', `
-    <div class="card"><details class="filters" ${window.innerWidth >= 700 ? "open" : ""}><summary>סינון וחיפוש</summary>
+    <div class="card"><input type="search" id="qbox" class="qbox" placeholder="🔍 חיפוש חופשי: שלדה, צבע, דגם, הערות…" value="${esc(s.q.q || '')}" autocomplete="off" enterkeyhint="search">
+      <details class="filters" ${window.innerWidth >= 700 ? "open" : ""}><summary>סינון וחיפוש</summary>
       <div class="tabs">${Object.entries(modes).map(([k, v]) => `<button type="button" data-mode="${k}" class="${s.mode === k ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="sf" class="row">${fields[s.mode]}
         <div style="min-width:120px;flex:1"><label>סטטוס</label><select name="status">${statusOpts}</select></div>
@@ -228,10 +229,15 @@ async function searchView() {
     e.preventDefault();
     const q = {};
     for (const [k, v] of new FormData(e.target)) { if (k === 'model') (q.model ||= []).push(v); else q[k] = v; }
+    q.q = document.getElementById('qbox').value.trim();
     searchState.q = q; run();
     if (window.innerWidth < 700) document.querySelector('details.filters').open = false; // חוסך מקום במסך קטן
   };
   document.getElementById('all').onclick = () => { searchState.q = {}; searchView(); };
+  // חיפוש חופשי תוך כדי הקלדה (השהיה קצרה כדי לא להציף את השרת)
+  let qTimer; const qbox = document.getElementById('qbox');
+  qbox.oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { searchState.q.q = qbox.value.trim(); run(); }, 300); };
+  qbox.onsearch = () => { clearTimeout(qTimer); searchState.q.q = qbox.value.trim(); run(); };
   const fab = document.getElementById('fab'); if (fab) fab.onclick = () => (location.hash = '#/new');
   run();
 }

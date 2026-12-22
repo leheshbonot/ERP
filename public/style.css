@@ -97,3 +97,5 @@ dialog { border:0; border-radius:10px; padding:0; max-width:94vw; } dialog img {
 fieldset.plain { border:0; padding:0; margin:0; min-width:0; } fieldset.plain:disabled input, fieldset.plain:disabled select, fieldset.plain:disabled textarea { background:#f4f6f8; color:#445; }
 .presets { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
 dialog.wide { width:min(520px,94vw); max-height:92vh; overflow:auto; padding:14px; } dialog.wide::backdrop { background:rgba(0,0,0,.45); }
+
+.qbox { margin-bottom:8px; font-size:15px; min-height:42px; }

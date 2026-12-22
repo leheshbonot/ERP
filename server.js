@@ -221,6 +221,17 @@ function queryVehicles(req, limit = 500) {
   const models = [].concat(model || []).filter(Boolean); // אפשר לשלוח כמה דגמים: ?model=a&model=b
   if (models.length) add('v.model_code = ANY(?)', models);
   if (model_text) add('v.model_text ILIKE ?', `%${model_text}%`);
+  // חיפוש חופשי: כל מילה חייבת להופיע באחד השדות (שלדה, דגם, קוד דגם, צבע, מיקום, הערות, לקוח, או תווית סטטוס)
+  const tokens = String(req.query.q || '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
+  for (const raw of tokens) {
+    const t = raw.slice(0, 60);
+    args.push('%' + t.replace(/[\\%_]/g, c => '\\' + c) + '%');
+    const n = args.length;
+    let cond = ['v.vin', 'v.model_code', 'v.model_text', 'v.color', 'v.location', 'v.description', 'v.customer_name'].map(c => `${c} ILIKE $${n}`).join(' OR ');
+    const sts = Object.entries(STATUSES).filter(([, label]) => label.includes(t)).map(([k]) => k);
+    if (sts.length) { args.push(sts); cond += ` OR v.status = ANY($${args.length})`; }
+    where.push(`(${cond})`);
+  }
   if (vin) add('v.vin ILIKE ?', `%${vin}%`);
   if (from) add('v.arrival_date >= ?', from);
   if (to) add('v.arrival_date <= ?', to);
