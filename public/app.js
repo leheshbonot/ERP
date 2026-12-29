@@ -162,14 +162,17 @@ async function searchView() {
     date: `<div><label>מתאריך</label><input type="date" name="from" value="${esc(s.q.from || '')}"></div>
            <div><label>עד תאריך</label><input type="date" name="to" value="${esc(s.q.to || '')}"></div>`,
   };
-  const statusOpts = `<option value="">כל הסטטוסים</option>` +
-    Object.entries(config.statuses).map(([k, v]) => `<option value="${k}" ${s.q.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  const selSt = [].concat(s.q.status || []);
+  const WAREHOUSE = ['unloaded', 'assembling', 'assembled_faulty', 'assembled_ok']; // קיצור "במחסן": אחרי פריקה, לפני חנות/מכירה
+  const statusBox = `<div style="flex-basis:100%"><label>סטטוסים (אפשר לסמן כמה; בלי סימון = כולם)</label>
+    <div class="presets"><button type="button" class="sec small" id="stWh">📦 במחסן</button><button type="button" class="sec small" id="stClr">נקה סימון</button></div>
+    <div class="checks">${Object.entries(config.statuses).map(([k, v]) => `<label class="chk"><input type="checkbox" name="status" value="${k}" ${selSt.includes(k) ? 'checked' : ''}> ${esc(v)}</label>`).join('')}</div></div>`;
   $app.innerHTML = layout('search', `
     <div class="card"><input type="search" id="qbox" class="qbox" placeholder="🔍 חיפוש חופשי: שלדה, צבע, דגם, הערות…" value="${esc(s.q.q || '')}" autocomplete="off" enterkeyhint="search">
       <details class="filters" ${window.innerWidth >= 700 ? "open" : ""}><summary>סינון וחיפוש</summary>
       <div class="tabs">${Object.entries(modes).map(([k, v]) => `<button type="button" data-mode="${k}" class="${s.mode === k ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="sf" class="row">${fields[s.mode]}
-        <div style="min-width:120px;flex:1"><label>סטטוס</label><select name="status">${statusOpts}</select></div>
+        ${statusBox}
         <div style="min-width:120px;flex:1"><label>קוד דגם</label><input name="model_text" value="${esc(s.q.model_text || '')}"></div>
         <div style="min-width:120px;flex:1"><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
         <label class="chk" style="margin-bottom:9px"><input type="checkbox" name="archived" value="1" ${s.q.archived ? 'checked' : ''}> ארכיון</label>
@@ -228,7 +231,7 @@ async function searchView() {
   document.getElementById('sf').onsubmit = e => {
     e.preventDefault();
     const q = {};
-    for (const [k, v] of new FormData(e.target)) { if (k === 'model') (q.model ||= []).push(v); else q[k] = v; }
+    for (const [k, v] of new FormData(e.target)) { if (k === 'model') (q.model ||= []).push(v); else if (k === 'status') (q.status ||= []).push(v); else q[k] = v; }
     q.q = document.getElementById('qbox').value.trim();
     searchState.q = q; run();
     if (window.innerWidth < 700) document.querySelector('details.filters').open = false; // חוסך מקום במסך קטן
@@ -238,6 +241,9 @@ async function searchView() {
   let qTimer; const qbox = document.getElementById('qbox');
   qbox.oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { searchState.q.q = qbox.value.trim(); run(); }, 300); };
   qbox.onsearch = () => { clearTimeout(qTimer); searchState.q.q = qbox.value.trim(); run(); };
+  const tick = list => document.querySelectorAll('#sf input[name=status]').forEach(c => (c.checked = list.includes(c.value)));
+  document.getElementById('stWh').onclick = () => tick(WAREHOUSE);
+  document.getElementById('stClr').onclick = () => tick([]);
   const fab = document.getElementById('fab'); if (fab) fab.onclick = () => (location.hash = '#/new');
   run();
 }
@@ -436,7 +442,7 @@ async function summaryView() {
       ${d.sales.map(r => `<tr><td>${esc(r.month)}</td><td>${r.n}</td><td>${money(r.total)} ₪</td></tr>`).join('')}</tbody></table>` : '<div class="muted">אין עדיין מכירות עם תאריך</div>'}</div>
     <div class="card"><h3>לפי דגם</h3>${d.byModel.length ? `<table><thead><tr><th>דגם</th><th>סה"כ</th><th>בחנות</th><th>נמכרו</th></tr></thead><tbody>
       ${d.byModel.map(r => `<tr><td>${esc(r.model_code)}</td><td>${r.total}</td><td>${r.in_store}</td><td>${r.sold}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">אין נתונים</div>'}</div>`;
-  document.querySelectorAll('[data-st]').forEach(a => a.onclick = () => { searchState = { mode: 'model', q: { status: a.dataset.st }, sort: null }; });
+  document.querySelectorAll('[data-st]').forEach(a => a.onclick = () => { searchState = { mode: 'model', q: { status: [a.dataset.st] }, sort: null }; });
 }
 
 // ---------- ייבוא ----------

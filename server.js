@@ -235,7 +235,8 @@ function queryVehicles(req, limit = 500) {
   if (vin) add('v.vin ILIKE ?', `%${vin}%`);
   if (from) add('v.arrival_date >= ?', from);
   if (to) add('v.arrival_date <= ?', to);
-  if (status && STATUSES[status]) add('v.status = ?', status);
+  const statuses = [].concat(status || []).filter(x => STATUSES[x]); // אפשר כמה סטטוסים: ?status=a&status=b
+  if (statuses.length) add('v.status = ANY(?)', statuses);
   return all(`${VEHICLE_SELECT} WHERE ${where.join(' AND ')}
     ORDER BY v.arrival_date DESC NULLS LAST, v.id DESC LIMIT ${limit}`, args);
 }

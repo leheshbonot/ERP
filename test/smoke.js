@@ -112,6 +112,9 @@ async function client(email, password) {
     // --- תוספות: מיקום/מכירה, ארכיון, סיכום, ייצוא וייבוא ---
     assert.strictEqual((await u1('POST', '/api/vehicles', { vin: 'NEW111', model_code: '6 מקומות', status: 'in_transit', location: 'חצר' })).status, 201);
     assert.strictEqual((await u1('GET', '/api/vehicles?model=' + encodeURIComponent('ארגז') + '&model=' + encodeURIComponent('6 מקומות'))).body.length, 2, 'כמה דגמים יחד');
+    assert.strictEqual((await u1('GET', '/api/vehicles?status=sold&status=in_transit')).body.length, 2, 'כמה סטטוסים יחד');
+    assert.strictEqual((await u1('GET', '/api/vehicles?status=in_transit&status=bogus')).body.length, 1, 'סטטוס לא מוכר מסונן');
+    assert.strictEqual((await u1('GET', '/api/vehicles?status=in_store&status=assembling')).body.length, 0);
     const sold = (await u1('GET', `/api/vehicles/${id}`)).body;
     assert.ok(sold.sold_date, 'תאריך מכירה אוטומטי');
     await u2('PATCH', `/api/vehicles/${id}`, { sale_price: '45000', customer_name: 'דני', color: 'לבן' });
