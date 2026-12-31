@@ -99,3 +99,7 @@ fieldset.plain { border:0; padding:0; margin:0; min-width:0; } fieldset.plain:di
 dialog.wide { width:min(520px,94vw); max-height:92vh; overflow:auto; padding:14px; } dialog.wide::backdrop { background:rgba(0,0,0,.45); }
 
 .qbox { margin-bottom:8px; font-size:15px; min-height:42px; }
+
+#drawer nav .nh { padding:10px 16px 3px; font-size:11px; color:var(--muted); font-weight:600; letter-spacing:.3px; }
+.pgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:8px; } .pgrid .vcard { margin:0; }
+.sortbar2 { display:flex; gap:6px; margin-bottom:8px; } .sortbar2 select { min-height:32px; font-size:13px; padding:3px 8px; } .sortbar2 button { min-height:32px; }

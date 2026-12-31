@@ -9,7 +9,7 @@ const fmtTs = t => { // SQLite שומר UTC
   return d.toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
 };
 const statusBadge = s => `<span class="badge s-${esc(s)}">${esc(config.statuses[s] || s)}</span>`;
-const FIELD = { location: 'מיקום', color: 'צבע', customer_name: 'לקוח', sale_price: 'מחיר מכירה', sold_date: 'תאריך מכירה', vin: 'מספר שלדה', model_code: 'דגם', model_text: 'קוד דגם', description: 'תיאור/הערות', status: 'סטטוס', arrival_date: 'תאריך הגעה', assembly_date: 'תאריך הרכבה', video_url: 'קישור לסרטון' };
+const FIELD = { name: 'שם החלק', part_number: 'מק״ט', models: 'שייך לדגמים', quantity: 'כמות', location: 'מיקום', color: 'צבע', customer_name: 'לקוח', sale_price: 'מחיר מכירה', sold_date: 'תאריך מכירה', vin: 'מספר שלדה', model_code: 'דגם', model_text: 'קוד דגם', description: 'תיאור/הערות', status: 'סטטוס', arrival_date: 'תאריך הגעה', assembly_date: 'תאריך הרכבה', video_url: 'קישור לסרטון' };
 
 async function api(url, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };
@@ -25,10 +25,10 @@ async function api(url, opts = {}) {
 // ---------- הרשאות ----------
 const can = p => me.role === 'admin' || me.permissions.includes(p);
 const PERM_PRESETS = {
-  'צפייה בלבד': [],
-  'הוספה בלבד (כולל תמונות)': ['add', 'photos'],
-  'עורך': ['add', 'edit', 'issues', 'photos', 'export', 'import'],
-  'הכל (ללא ניהול משתמשים)': ['add', 'edit', 'issues', 'photos', 'archive', 'export', 'import'],
+  'צפייה בלבד': ['parts_view'],
+  'הוספה בלבד (כולל תמונות)': ['add', 'photos', 'parts_view'],
+  'עורך': ['add', 'edit', 'issues', 'photos', 'export', 'import', 'parts_view', 'parts_edit'],
+  'הכל (ללא ניהול משתמשים)': ['add', 'edit', 'issues', 'photos', 'archive', 'export', 'import', 'parts_view', 'parts_edit'],
 };
 const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
 function permSummary(u) {
@@ -91,17 +91,18 @@ async function refreshMe() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkUpdates().catch(() => {}); refreshMe(); } });
 
-const PAGE_TITLES = { search: 'איתור רכב', new: 'הוספת רכב', summary: 'סיכום', import: 'ייבוא מאקסל', models: 'דגמים', users: 'משתמשים' };
+const PAGE_TITLES = { search: 'איתור רכב', new: 'הוספת רכב', summary: 'סיכום', import: 'ייבוא מאקסל', models: 'דגמים', users: 'משתמשים', parts: 'מלאי חלפים', 'part-new': 'הוספת חלק' };
 function layout(active, inner, title) {
-  const items = [['search', 'איתור רכב', '🔍']];
+  const items = [['-', 'ניהול רכבים'], ['search', 'איתור רכב', '🔍']];
   if (can('add')) items.push(['new', 'הוספת רכב', '➕']);
   items.push(['summary', 'סיכום', '📊']);
   if (can('import')) items.push(['import', 'ייבוא מאקסל', '📥']);
-  if (me.role === 'admin') items.push(['models', 'דגמים', '🏷️'], ['users', 'משתמשים', '👥']);
+  if (can('parts_view')) { items.push(['-', 'ניהול חלפים'], ['parts', 'מלאי חלפים', '🔧']); if (can('parts_edit')) items.push(['part-new', 'הוספת חלק', '➕']); }
+  if (me.role === 'admin') items.push(['-', 'הגדרות'], ['models', 'דגמים', '🏷️'], ['users', 'משתמשים', '👥']);
   return `<header class="top"><button id="menuBtn" aria-label="תפריט">☰<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><span class="ttl">${esc(title || PAGE_TITLES[active] || '')}</span></header>
   <div id="scrim"></div>
   <aside id="drawer"><div class="dh">🚗 ניהול מלאי רכבים<div class="who">${esc(me.name)} · ${esc(permSummary(me))}</div></div>
-    <nav>${items.map(([k, t, ic]) => `<a data-go="#/${k === 'search' ? 'search' : k}" class="${active === k ? 'active' : ''}"><span>${ic}</span>${t}</a>`).join('')}</nav>
+    <nav>${items.map(([k, t, ic]) => k === '-' ? `<div class="nh">${t}</div>` : `<a data-go="#/${k}" class="${active === k ? 'active' : ''}"><span>${ic}</span>${t}</a>`).join('')}</nav>
     <div class="df"><div class="muted" id="verInfo" style="margin-bottom:6px;text-align:center">${esc(verText())}</div><button class="sec" id="updBtn">🔄 בדוק עדכונים<i class="upd-dot" ${webUpdate || apkUpdate ? '' : 'hidden'}></i></button><button class="sec" id="logout" style="margin-top:6px">יציאה</button></div></aside>
   <main>${inner}</main>`;
 }
@@ -351,10 +352,10 @@ function initPhotoPicker(root, onChange) {
   return { files: () => [...files] };
 }
 
-async function uploadPhotos(id, files) {
+async function uploadPhotos(id, files, base = 'vehicles') {
   const fd = new FormData();
   for (const f of files) { const b = await shrinkImage(f); fd.append('photos', b, f.name.replace(/\.\w+$/, '') + (b.type === 'image/jpeg' ? '.jpg' : '')); }
-  return api(`/api/vehicles/${id}/photos`, { method: 'POST', body: fd });
+  return api(`/api/${base}/${id}/photos`, { method: 'POST', body: fd });
 }
 
 async function vehicleView(id) {
@@ -466,6 +467,155 @@ function importView() {
   };
 }
 
+// ---------- מלאי חלפים ----------
+let partState = { q: {}, sort: null };
+const PART_COLS = [['name', 'שם'], ['part_number', 'מק״ט'], ['location', 'מיקום'], ['quantity', 'כמות'], ['updated_at', 'עודכן']];
+
+async function partsView() {
+  if (!can('parts_view')) { location.hash = '#/search'; return; }
+  try { await loadModels(); } catch {}
+  const s = partState, selM = [].concat(s.q.model || []);
+  $app.innerHTML = layout('parts', `
+    <div class="card"><input type="search" id="pq" class="qbox" placeholder="🔍 חיפוש חלק: שם, מק״ט, דגם, מיקום…" value="${esc(s.q.q || '')}" autocomplete="off" enterkeyhint="search">
+      <details class="filters" ${selM.length || s.q.location ? 'open' : ''}><summary>סינון לפי דגם ומיקום</summary>
+        <form id="psf" class="row">
+          <div style="flex-basis:100%"><label>שייך לדגמים (אפשר לסמן כמה; בלי סימון = הכל)</label>
+            <div class="checks">${modelsCache.map(m => `<label class="chk"><input type="checkbox" name="model" value="${esc(m)}" ${selM.includes(m) ? 'checked' : ''}> ${esc(m)}</label>`).join('')}</div></div>
+          <div style="min-width:140px;flex:1"><label>מיקום</label><input name="location" value="${esc(s.q.location || '')}"></div>
+          <div class="row" style="width:100%"><button>סינון</button><button type="button" class="sec" id="pclr">נקה</button><a class="btn sec" id="pexp">ייצוא לאקסל</a></div>
+        </form></details></div>
+    <div class="card" id="presults">טוען…</div>
+    ${can('parts_edit') ? '<button class="fab" id="pfab" aria-label="הוספת חלק">+</button>' : ''}`);
+  bindNav();
+  const run = async () => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(partState.q)) for (const x of [].concat(v)) if (x) params.append(k, x);
+    document.getElementById('pexp').href = '/api/parts-export.xlsx?' + params;
+    const box = document.getElementById('presults');
+    try {
+      const rows = await api('/api/parts?' + params);
+      const draw = () => {
+        if (!rows.length) { box.innerHTML = '<div class="muted">לא נמצאו חלקים</div>'; return; }
+        const so = partState.sort;
+        const list = so ? [...rows].sort((a, b) => {
+          const x = a[so.key] ?? '', y = b[so.key] ?? '';
+          if ((x === '') !== (y === '')) return x === '' ? 1 : -1;
+          const c = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'he', { numeric: true });
+          return so.dir === 'desc' ? -c : c;
+        }) : rows;
+        box.innerHTML = `<div class="muted" style="margin-bottom:6px">נמצאו ${rows.length} חלקים</div>
+          <div class="sortbar2"><select id="psort"><option value="">מיון: לפי שם</option>${PART_COLS.map(([k, t]) => `<option value="${k}" ${so && so.key === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+            <button class="sec" id="pdir">${so && so.dir === 'desc' ? '▼ יורד' : '▲ עולה'}</button></div>
+          <div class="pgrid">${list.map(p => `<div class="vcard" data-id="${p.id}">
+            <div class="r1"><b>${esc(p.name)}</b><span class="badge ${p.quantity === 0 ? 's-assembled_faulty' : ''}">כמות: ${p.quantity}</span></div>
+            <div class="r2">${[p.part_number && `מק״ט <span dir="ltr">${esc(p.part_number)}</span>`, p.model_text && `קוד דגם ${esc(p.model_text)}`].filter(Boolean).join(' · ') || '&nbsp;'}</div>
+            <div class="r3 muted">${[p.models.length && esc(p.models.join(', ')), p.location && '📍 ' + esc(p.location), p.photo_count && '📷 ' + p.photo_count].filter(Boolean).join('  ·  ')}</div></div>`).join('')}</div>`;
+        box.querySelectorAll('[data-id]').forEach(el => el.onclick = () => (location.hash = '#/part/' + el.dataset.id));
+        box.querySelector('#psort').onchange = e => { partState.sort = e.target.value ? { key: e.target.value, dir: so ? so.dir : 'asc' } : null; draw(); };
+        box.querySelector('#pdir').onclick = () => { if (so) { partState.sort = { key: so.key, dir: so.dir === 'asc' ? 'desc' : 'asc' }; draw(); } };
+      };
+      draw();
+    } catch (e) { showErr(box, e); }
+  };
+  const pq = document.getElementById('pq'); let t;
+  pq.oninput = () => { clearTimeout(t); t = setTimeout(() => { partState.q.q = pq.value.trim(); run(); }, 300); };
+  document.getElementById('psf').onsubmit = e => {
+    e.preventDefault();
+    const q = { q: pq.value.trim() };
+    for (const [k, v] of new FormData(e.target)) { if (k === 'model') (q.model ||= []).push(v); else q[k] = v; }
+    partState.q = q; run();
+    if (window.innerWidth < 700) document.querySelector('details.filters').open = false;
+  };
+  document.getElementById('pclr').onclick = () => { partState.q = {}; partsView(); };
+  const fab = document.getElementById('pfab'); if (fab) fab.onclick = () => (location.hash = '#/part-new');
+  run();
+}
+
+function partForm(p = {}) {
+  const sel = p.models || [];
+  return `<div class="grid">
+    <div style="grid-column:1/-1"><label>שם החלק *</label><input name="name" required maxlength="150" value="${esc(p.name)}"></div>
+    <div><label>מק״ט (קוד חלק)</label><input name="part_number" dir="ltr" maxlength="60" value="${esc(p.part_number)}"></div>
+    <div><label>קוד דגם</label><input name="model_text" maxlength="100" value="${esc(p.model_text)}"></div>
+    <div><label>מיקום</label><input name="location" maxlength="100" value="${esc(p.location)}"></div>
+    <div><label>כמות במלאי</label><input type="number" name="quantity" min="0" step="1" inputmode="numeric" value="${p.quantity ?? 0}"></div>
+  </div>
+  <label style="margin-top:12px">שייך לדגמים (אפשר לסמן כמה)</label>
+  <div class="checks">${modelsCache.map(m => `<label class="chk"><input type="checkbox" name="models" value="${esc(m)}" ${sel.includes(m) ? 'checked' : ''}> ${esc(m)}</label>`).join('')}</div>
+  <label style="margin-top:12px">הערות</label><textarea name="description">${esc(p.description)}</textarea>`;
+}
+const partBody = form => { const fd = new FormData(form), b = {}; for (const [k, v] of fd) { if (k === 'models') (b.models ||= []).push(v); else b[k] = v; } b.models ||= []; return b; };
+
+async function partNewView() {
+  if (!can('parts_edit')) { location.hash = '#/parts'; return; }
+  try { await loadModels(); } catch {}
+  $app.innerHTML = layout('part-new', `<div class="card"><div id="msg"></div>
+    <form id="f">${partForm({})}<label style="margin-top:14px">תמונות (לא חובה)</label>${photoPickerHtml()}
+      <button class="save" style="margin-top:14px">שמירה</button></form></div>`);
+  bindNav();
+  const picker = initPhotoPicker(document.getElementById('f'));
+  document.getElementById('f').onsubmit = async e => {
+    e.preventDefault();
+    const form = e.target, btn = form.querySelector('button.save'), files = picker.files();
+    btn.disabled = true; btn.textContent = 'שומר…';
+    let r;
+    try { r = await api('/api/parts', { method: 'POST', body: partBody(form) }); }
+    catch (err) { showErr(document.getElementById('msg'), err); btn.disabled = false; btn.textContent = 'שמירה'; return; }
+    if (files.length) {
+      try { await uploadPhotos(r.id, files, 'parts'); }
+      catch (err) { alert('החלק נשמר, אך העלאת התמונות נכשלה: ' + err.message + '\nאפשר להעלות אותן שוב בכרטיס החלק.'); }
+    }
+    location.hash = '#/part/' + r.id;
+  };
+}
+
+async function partView(id) {
+  if (!can('parts_view')) { location.hash = '#/search'; return; }
+  $app.innerHTML = layout('parts', '<div class="card">טוען…</div>', 'כרטיס חלק'); bindNav();
+  let p;
+  try { [p] = await Promise.all([api('/api/parts/' + id), loadModels()]); } catch (e) { $app.querySelector('main').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const canEdit = can('parts_edit');
+  $app.innerHTML = layout('parts', `
+    <p style="margin:0 0 8px"><a href="#/parts" class="muted">→ חזרה למלאי חלפים</a></p>
+    <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">${esc(p.name)}</h2><span class="badge ${p.quantity === 0 ? 's-assembled_faulty' : ''}">כמות: ${p.quantity}</span></div>
+      <div class="muted" style="margin-top:6px">נוצר ע"י <b>${esc(p.created_by_name)}</b> · ${fmtTs(p.created_at)} &nbsp;|&nbsp; עודכן לאחרונה ע"י <b>${esc(p.updated_by_name)}</b> · ${fmtTs(p.updated_at)}</div>
+      ${me.role === 'admin' ? '<button class="danger small" id="pdel" style="margin-top:8px">מחיקת חלק</button>' : ''}</div>
+    <div class="card"><h3>פרטי החלק</h3><div id="msg"></div><form id="f"><fieldset class="plain" ${canEdit ? '' : 'disabled'}>${partForm(p)}</fieldset>
+      ${canEdit ? '<button style="margin-top:14px">שמירת שינויים</button>' : '<p class="muted" style="margin:10px 0 0">צפייה בלבד: אין לך הרשאה לערוך</p>'}</form></div>
+    <div class="card"><h3>תמונות (${p.photos.length})</h3>
+      <div class="photos">${p.photos.map(ph => `<figure><img src="/api/part-photos/${ph.id}/file" data-full="/api/part-photos/${ph.id}/file" alt="">
+        <figcaption>${esc(ph.uploaded_by_name)} · ${fmtTs(ph.uploaded_at)}</figcaption>${canEdit ? `<button class="danger small" data-photo="${ph.id}">✕</button>` : ''}</figure>`).join('')}</div>
+      ${canEdit ? `<form id="ppf" style="margin-top:10px">${photoPickerHtml()}<button class="save" id="ppSave" style="margin-top:10px" disabled>העלאה</button></form>` : ''}</div>
+    <div class="card"><h3>היסטוריית שינויים</h3><div class="hist-wrap"><ul class="history">
+      ${p.history.map(h => `<li><b>${esc(h.user_name)}</b> ${describeChange(h).replace('את הרכב', 'את החלק')}<div class="muted">${fmtTs(h.at)}</div></li>`).join('')}</ul></div></div>
+    <dialog id="dlg"><img id="big" alt=""></dialog>`, 'כרטיס חלק');
+  bindNav();
+  const reload = () => partView(id);
+  document.getElementById('f').onsubmit = async e => {
+    e.preventDefault(); if (!canEdit) return;
+    try { await api('/api/parts/' + id, { method: 'PATCH', body: partBody(e.target) }); reload(); }
+    catch (err) { showErr(document.getElementById('msg'), err); window.scrollTo(0, 0); }
+  };
+  const pdel = document.getElementById('pdel');
+  if (pdel) pdel.onclick = async () => {
+    if (!confirm(`למחוק לצמיתות את החלק "${p.name}"?\n\nיימחקו גם התמונות וההיסטוריה שלו, ואי אפשר לשחזר.`)) return;
+    try { await api('/api/parts/' + id, { method: 'DELETE' }); location.hash = '#/parts'; toast('החלק נמחק'); } catch (err) { alert(err.message); }
+  };
+  const ppSave = document.getElementById('ppSave');
+  const ppPicker = ppSave && initPhotoPicker(document.getElementById('ppf'), n => { ppSave.disabled = !n; ppSave.textContent = n ? `העלאה (${n})` : 'העלאה'; });
+  if (ppSave) document.getElementById('ppf').onsubmit = async e => {
+    e.preventDefault(); ppSave.disabled = true; ppSave.textContent = 'מעלה…';
+    try { await uploadPhotos(id, ppPicker.files(), 'parts'); reload(); } catch (err) { alert(err.message); ppSave.disabled = false; ppSave.textContent = 'העלאה'; }
+  };
+  document.querySelectorAll('[data-photo]').forEach(b => b.onclick = async () => {
+    if (!confirm('להסיר את התמונה?')) return;
+    try { await api('/api/part-photos/' + b.dataset.photo, { method: 'DELETE' }); reload(); } catch (err) { alert(err.message); }
+  });
+  const dlg = document.getElementById('dlg');
+  document.querySelectorAll('[data-full]').forEach(img => img.onclick = () => { document.getElementById('big').src = img.dataset.full; dlg.showModal(); });
+  dlg.onclick = () => dlg.close();
+}
+
 // ---------- דגמים (מנהל) ----------
 async function modelsView() {
   if (me.role !== 'admin') { location.hash = '#/search'; return; }
@@ -542,6 +692,9 @@ async function render() {
   if (route === 'vehicle' && arg) return vehicleView(arg);
   if (route === 'users') return usersView();
   if (route === 'models') return modelsView();
+  if (route === 'parts') return partsView();
+  if (route === 'part-new') return partNewView();
+  if (route === 'part' && arg) return partView(arg);
   if (route === 'summary') return summaryView();
   if (route === 'import') return importView();
   return searchView();

@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS users (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (${NOW})
 );
-ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT 'add,edit,issues,photos,export,import';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT 'add,edit,issues,photos,export,import,parts_view,parts_edit';
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_ci ON users (lower(email));
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS models (
   created_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT (${NOW})
 );
+CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY);
 -- יומן שינויים: שורה לכל שינוי, עם המשתמש שביצע אותו. לא נמחק לעולם.
 CREATE TABLE IF NOT EXISTS audit_log (
   id SERIAL PRIMARY KEY,
@@ -115,6 +116,41 @@ CREATE TABLE IF NOT EXISTS audit_log (
   at TEXT NOT NULL DEFAULT (${NOW})
 );
 CREATE INDEX IF NOT EXISTS idx_audit_vehicle ON audit_log(vehicle_id);
+
+-- מלאי חלפים
+CREATE TABLE IF NOT EXISTS parts (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  part_number TEXT,
+  model_text TEXT,
+  location TEXT,
+  quantity INTEGER NOT NULL DEFAULT 0,
+  description TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (${NOW}),
+  updated_by INTEGER NOT NULL REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT (${NOW})
+);
+CREATE INDEX IF NOT EXISTS idx_parts_name ON parts(name);
+CREATE TABLE IF NOT EXISTS part_models (
+  part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  model_name TEXT NOT NULL,
+  PRIMARY KEY (part_id, model_name)
+);
+CREATE TABLE IF NOT EXISTS part_photos (
+  id SERIAL PRIMARY KEY,
+  part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL,
+  data BYTEA NOT NULL,
+  original_name TEXT,
+  uploaded_by INTEGER NOT NULL REFERENCES users(id),
+  uploaded_at TEXT NOT NULL DEFAULT (${NOW}),
+  removed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_part_photos_part ON part_photos(part_id);
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS part_id INTEGER REFERENCES parts(id);
+CREATE INDEX IF NOT EXISTS idx_audit_part ON audit_log(part_id);
+ALTER TABLE users ALTER COLUMN permissions SET DEFAULT 'add,edit,issues,photos,export,import,parts_view,parts_edit';
 `;
 
 function hashPassword(pw) {
@@ -157,6 +193,12 @@ function init() {
     await exec(SCHEMA);
     await bootstrapUsers();
     await seedModels();
+    // חד-פעמי: משתמשים קיימים מקבלים צפייה בחלפים, ומי שרשאי לערוך רכבים גם עורך חלפים. אחרי זה המנהל שולט בהרשאות.
+    const mig = await query('INSERT INTO migrations (name) VALUES ($1) ON CONFLICT DO NOTHING', ['parts-permissions']);
+    if ((mig.affectedRows ?? mig.rowCount) !== 0) {
+      await query(`UPDATE users SET permissions = permissions || ',parts_view' || (CASE WHEN ',' || permissions || ',' LIKE '%,edit,%' THEN ',parts_edit' ELSE '' END)
+        WHERE permissions NOT LIKE '%parts_view%'`);
+    }
     await query('DELETE FROM sessions WHERE expires_at < $1', [Date.now()]);
   })().catch(e => { ready = null; throw e; }));
 }

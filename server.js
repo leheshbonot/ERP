@@ -38,8 +38,10 @@ const PERMS = {
   archive: 'העברה לארכיון (מחיקה)',
   export: 'ייצוא לאקסל',
   import: 'ייבוא מאקסל',
+  parts_view: 'צפייה במלאי חלפים',
+  parts_edit: 'הוספה ועריכה של חלפים (כולל תמונות)',
 };
-const DEFAULT_PERMS = ['add', 'edit', 'issues', 'photos', 'export', 'import'];
+const DEFAULT_PERMS = ['add', 'edit', 'issues', 'photos', 'export', 'import', 'parts_view', 'parts_edit'];
 const parsePerms = v => [...new Set((Array.isArray(v) ? v : String(v || '').split(',')).map(x => String(x).trim()).filter(x => PERMS[x]))];
 const can = (user, perm) => user.role === 'admin' || user.permissions.includes(perm);
 const requirePerm = perm => (req, res, next) => (can(req.user, perm) ? next() : fail(res, 403, 'אין לך הרשאה לפעולה זו'));
@@ -569,6 +571,173 @@ route.delete('/api/photos/:id', requireAuth, requirePerm('photos'), async (req, 
     await touch(q, p.vehicle_id, req.user.id);
   });
   res.json({ ok: true });
+});
+
+// ---------- מלאי חלפים ----------
+async function auditPart(q, partId, userId, action, field = null, oldV = null, newV = null) {
+  await q('INSERT INTO audit_log (part_id, user_id, action, field, old_value, new_value) VALUES ($1,$2,$3,$4,$5,$6)',
+    [partId, userId, action, field, oldV == null ? null : String(oldV), newV == null ? null : String(newV)]);
+}
+const touchPart = (q, partId, userId) => q(`UPDATE parts SET updated_by = $1, updated_at = ${NOW} WHERE id = $2`, [userId, partId]);
+
+const PART_SELECT = `
+  SELECT p.*, cu.name AS created_by_name, uu.name AS updated_by_name,
+    COALESCE((SELECT array_agg(pm.model_name ORDER BY pm.model_name) FROM part_models pm WHERE pm.part_id = p.id), '{}') AS models,
+    (SELECT COUNT(*)::int FROM part_photos ph WHERE ph.part_id = p.id AND ph.removed = 0) AS photo_count
+  FROM parts p JOIN users cu ON cu.id = p.created_by JOIN users uu ON uu.id = p.updated_by`;
+
+function queryParts(req, limit = 1000) {
+  const where = [], args = [];
+  const add = (cond, val) => { args.push(val); where.push(cond.replace(/\?/g, '$' + args.length)); };
+  const models = [].concat(req.query.model || []).filter(Boolean);
+  if (models.length) add('EXISTS (SELECT 1 FROM part_models pm WHERE pm.part_id = p.id AND pm.model_name = ANY(?))', models);
+  if (req.query.location) add('p.location ILIKE ?', `%${req.query.location}%`);
+  for (const raw of String(req.query.q || '').trim().split(/\s+/).filter(Boolean).slice(0, 6)) {
+    const t = '%' + raw.slice(0, 60).replace(/[\\%_]/g, c => '\\' + c) + '%';
+    args.push(t); const n = args.length;
+    where.push(`(${['p.name', 'p.part_number', 'p.model_text', 'p.location', 'p.description'].map(c => `${c} ILIKE $${n}`).join(' OR ')}
+      OR EXISTS (SELECT 1 FROM part_models pm WHERE pm.part_id = p.id AND pm.model_name ILIKE $${n}))`);
+  }
+  return all(`${PART_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.name, p.id LIMIT ${limit}`, args);
+}
+
+async function validatePart(q, b, partial = false) {
+  const out = {};
+  const str = (k, max, label) => { if (b[k] !== undefined) { const v = (clean(b[k]) || '').slice(0, max); out[k] = v || null; } };
+  if (b.name !== undefined || !partial) {
+    out.name = (clean(b.name) || '').slice(0, 150);
+    if (!out.name) throw new Error('חסר שם חלק');
+  }
+  str('part_number', 60); str('model_text', 100); str('location', 100);
+  if (b.description !== undefined) out.description = String(b.description).slice(0, 5000);
+  if (b.quantity !== undefined) {
+    const n = Number(clean(b.quantity) === '' ? 0 : b.quantity);
+    if (!Number.isInteger(n) || n < 0 || n > 1e6) throw new Error('כמות חייבת להיות מספר שלם, 0 ומעלה');
+    out.quantity = n;
+  }
+  if (b.models !== undefined) {
+    const names = [...new Set([].concat(b.models).map(x => String(x).trim()).filter(Boolean))];
+    if (names.length) {
+      const found = (await q('SELECT name FROM models WHERE name = ANY($1)', [names])).rows.map(r => r.name);
+      if (found.length !== names.length) throw new Error('דגם חייב להיות מהרשימה');
+    }
+    out.models = names.sort();
+  }
+  return out;
+}
+const setPartModels = async (q, partId, names) => {
+  await q('DELETE FROM part_models WHERE part_id = $1', [partId]);
+  for (const m of names) await q('INSERT INTO part_models (part_id, model_name) VALUES ($1,$2)', [partId, m]);
+};
+
+route.get('/api/parts', requireAuth, requirePerm('parts_view'), async (req, res) => res.json(await queryParts(req)));
+
+route.post('/api/parts', requireAuth, requirePerm('parts_edit'), async (req, res) => {
+  let d;
+  try { d = await validatePart(query, req.body); } catch (e) { return fail(res, 400, e.message); }
+  const id = await tx(async q => {
+    const r = await q(`INSERT INTO parts (name, part_number, model_text, location, quantity, description, created_by, updated_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$7) RETURNING id`, [d.name, d.part_number || null, d.model_text || null, d.location || null, d.quantity ?? 0, d.description || '', req.user.id]);
+    const pid = r.rows[0].id;
+    await setPartModels(q, pid, d.models || []);
+    await auditPart(q, pid, req.user.id, 'create', null, null, d.name);
+    return pid;
+  });
+  res.status(201).json({ id });
+});
+
+route.get('/api/parts/:id', requireAuth, requirePerm('parts_view'), async (req, res) => {
+  const id = parseInt(req.params.id, 10) || 0;
+  const p = await one(`${PART_SELECT} WHERE p.id = $1`, [id]);
+  if (!p) return fail(res, 404, 'חלק לא נמצא');
+  p.photos = await all(`SELECT ph.id, ph.uploaded_at, u.name AS uploaded_by_name FROM part_photos ph JOIN users u ON u.id = ph.uploaded_by
+    WHERE ph.part_id = $1 AND ph.removed = 0 ORDER BY ph.id`, [id]);
+  p.history = await all(`SELECT a.*, u.name AS user_name FROM audit_log a JOIN users u ON u.id = a.user_id WHERE a.part_id = $1 ORDER BY a.id DESC`, [id]);
+  res.json(p);
+});
+
+route.patch('/api/parts/:id', requireAuth, requirePerm('parts_edit'), async (req, res) => {
+  const id = parseInt(req.params.id, 10) || 0;
+  const p = await one(`${PART_SELECT} WHERE p.id = $1`, [id]);
+  if (!p) return fail(res, 404, 'חלק לא נמצא');
+  let d;
+  try { d = await validatePart(query, req.body, true); } catch (e) { return fail(res, 400, e.message); }
+  const cols = Object.keys(d).filter(k => k !== 'models' && (d[k] ?? null) !== (p[k] ?? null));
+  const modelsChanged = d.models !== undefined && d.models.join(',') !== p.models.join(',');
+  if (!cols.length && !modelsChanged) return res.json({ changed: 0 });
+  await tx(async q => {
+    for (const k of cols) { // שמות עמודות מגיעים רק מ-validatePart
+      await q(`UPDATE parts SET ${k} = $1 WHERE id = $2`, [d[k], id]);
+      await auditPart(q, id, req.user.id, 'update', k, p[k], d[k]);
+    }
+    if (modelsChanged) { await setPartModels(q, id, d.models); await auditPart(q, id, req.user.id, 'update', 'models', p.models.join(', '), d.models.join(', ')); }
+    await touchPart(q, id, req.user.id);
+  });
+  res.json({ changed: cols.length + (modelsChanged ? 1 : 0) });
+});
+
+// מחיקה לצמיתות: מנהל בלבד, עם רשומת מחיקה ביומן
+route.delete('/api/parts/:id', requireAuth, requireAdmin, async (req, res) => {
+  const p = await one(`${PART_SELECT} WHERE p.id = $1`, [parseInt(req.params.id, 10) || 0]);
+  if (!p) return fail(res, 404, 'חלק לא נמצא');
+  await tx(async q => {
+    await q('DELETE FROM audit_log WHERE part_id = $1', [p.id]);
+    await q('DELETE FROM parts WHERE id = $1', [p.id]); // תמונות ושיוך לדגמים נמחקים בקסקדה
+    await q('INSERT INTO audit_log (user_id, action, field, old_value) VALUES ($1,$2,$3,$4)',
+      [req.user.id, 'part_delete', p.name, `מק״ט: ${p.part_number || '-'}; כמות: ${p.quantity}; נוצר ע"י ${p.created_by_name} ב-${p.created_at}`]);
+  });
+  res.json({ ok: true });
+});
+
+route.post('/api/parts/:id/photos', requireAuth, requirePerm('parts_edit'), async (req, res, next) => {
+  const pid = parseInt(req.params.id, 10) || 0;
+  if (!(await one('SELECT 1 FROM parts WHERE id = $1', [pid]))) return fail(res, 404, 'חלק לא נמצא');
+  req.partId = pid;
+  photoUpload.array('photos', 10)(req, res, err => {
+    if (err) return fail(res, 400, err.code === 'LIMIT_FILE_SIZE' ? 'קובץ גדול מ-4MB' : err.message);
+    next();
+  });
+}, async (req, res) => {
+  if (!req.files?.length) return fail(res, 400, 'לא נבחרו קבצים');
+  await tx(async q => {
+    for (const f of req.files) {
+      await q('INSERT INTO part_photos (part_id, mime, data, original_name, uploaded_by) VALUES ($1,$2,$3,$4,$5)',
+        [req.partId, f.mimetype, f.buffer, f.originalname.slice(0, 200), req.user.id]);
+      await auditPart(q, req.partId, req.user.id, 'photo_add', 'תמונה', null, f.originalname.slice(0, 200));
+    }
+    await touchPart(q, req.partId, req.user.id);
+  });
+  res.status(201).json({ added: req.files.length });
+});
+
+route.get('/api/part-photos/:id/file', requireAuth, requirePerm('parts_view'), async (req, res) => {
+  const p = await one('SELECT mime, data FROM part_photos WHERE id = $1 AND removed = 0', [parseInt(req.params.id, 10) || 0]);
+  if (!p) return res.sendStatus(404);
+  res.set({ 'Content-Type': p.mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400' });
+  res.send(Buffer.from(p.data));
+});
+
+route.delete('/api/part-photos/:id', requireAuth, requirePerm('parts_edit'), async (req, res) => {
+  const p = await one('SELECT id, part_id, original_name FROM part_photos WHERE id = $1 AND removed = 0', [parseInt(req.params.id, 10) || 0]);
+  if (!p) return fail(res, 404, 'תמונה לא נמצאה');
+  await tx(async q => {
+    await q('UPDATE part_photos SET removed = 1 WHERE id = $1', [p.id]);
+    await auditPart(q, p.part_id, req.user.id, 'photo_remove', 'תמונה', p.original_name, null);
+    await touchPart(q, p.part_id, req.user.id);
+  });
+  res.json({ ok: true });
+});
+
+route.get('/api/parts-export.xlsx', requireAuth, requirePerm('parts_view'), async (req, res) => {
+  const rows = await queryParts(req, 100000);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('חלפים', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
+  ws.columns = [['name', 'שם החלק', 28], ['part_number', 'מק״ט', 18], ['model_text', 'קוד דגם', 18], ['models', 'שייך לדגמים', 30], ['location', 'מיקום', 18],
+    ['quantity', 'כמות', 10], ['description', 'הערות', 40], ['updated_by_name', 'עודכן ע"י', 16]].map(([key, header, width]) => ({ key, header, width }));
+  ws.getRow(1).font = { bold: true };
+  for (const r of rows) ws.addRow({ ...r, models: r.models.join(', ') });
+  res.set({ 'Content-Type': XLSX_TYPE, 'Content-Disposition': 'attachment; filename="parts.xlsx"' });
+  res.send(Buffer.from(await wb.xlsx.writeBuffer()));
 });
 
 // ---------- ניהול משתמשים (מנהל בלבד) ----------
